@@ -18,6 +18,8 @@ import (
 // The ClickHouse columns are unsigned (monitor_id/server_id UInt32, rtt UInt32),
 // but the PostgreSQL-generated model uses signed/pgtype fields, so
 // the row is scanned into locals matching the ClickHouse types and then converted.
+// leap, warning and error are Nullable in ClickHouse; LogScoreAttributes has no
+// NULL, so a NULL becomes the zero value (omitted from the JSON attributes).
 func scanLogScore(rows interface{ Scan(...any) error }) (ntpdb.LogScore, error) {
 	row := ntpdb.LogScore{}
 
@@ -27,7 +29,9 @@ func scanLogScore(rows interface{ Scan(...any) error }) (ntpdb.LogScore, error) 
 		ts        time.Time
 		offset    sql.NullFloat64
 		rtt       sql.NullInt32
-		leap      uint8
+		leap      sql.Null[uint8]
+		warning   sql.NullString
+		errMsg    sql.NullString
 	)
 
 	if err := rows.Scan(
@@ -39,8 +43,8 @@ func scanLogScore(rows interface{ Scan(...any) error }) (ntpdb.LogScore, error) 
 		&offset,
 		&rtt,
 		&leap,
-		&row.Attributes.Warning,
-		&row.Attributes.Error,
+		&warning,
+		&errMsg,
 	); err != nil {
 		return row, err
 	}
@@ -50,7 +54,9 @@ func scanLogScore(rows interface{ Scan(...any) error }) (ntpdb.LogScore, error) 
 	row.Ts = pgtype.Timestamptz{Time: ts, Valid: true}
 	row.Offset = pgtype.Float8{Float64: offset.Float64, Valid: offset.Valid}
 	row.Rtt = pgtype.Int4{Int32: rtt.Int32, Valid: rtt.Valid}
-	row.Attributes.Leap = int8(leap)
+	row.Attributes.Leap = int8(leap.V)
+	row.Attributes.Warning = warning.String
+	row.Attributes.Error = errMsg.String
 
 	return row, nil
 }

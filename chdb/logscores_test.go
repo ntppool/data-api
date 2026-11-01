@@ -1,13 +1,17 @@
 package chdb
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/ch-go/proto"
 	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/lib/column"
 	clickhousedriver "github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 )
 
@@ -97,5 +101,97 @@ func TestLogscoresTimeRangeWeekBounds(t *testing.T) {
 				t.Errorf("monitor %d: arg %d = %#v, want %#v", monitorID, i, rec.args[i], w)
 			}
 		}
+	}
+}
+
+// columnRows scans rows through the clickhouse-go column types that a
+// log_scores select returns, so NULL handling matches the driver.
+type columnRows struct {
+	cols []column.Interface
+	row  int
+}
+
+func (r *columnRows) Scan(dest ...any) error {
+	for i, d := range dest {
+		if err := r.cols[i].ScanRow(d, r.row); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func newLogScoreColumns(t *testing.T, rows ...[]any) *columnRows {
+	t.Helper()
+	types := []column.Type{
+		"UInt32", "UInt32", "DateTime", "Float64", "Float64",
+		"Nullable(Float64)", "Nullable(UInt32)", "Nullable(UInt8)",
+		"LowCardinality(Nullable(String))", "LowCardinality(Nullable(String))",
+	}
+	cr := &columnRows{}
+	for i, typ := range types {
+		col, err := typ.Column(fmt.Sprintf("c%d", i), &column.ServerContext{})
+		if err != nil {
+			t.Fatalf("column %s: %v", typ, err)
+		}
+		for _, r := range rows {
+			if err := col.AppendRow(r[i]); err != nil {
+				t.Fatalf("append %s %v: %v", typ, r[i], err)
+			}
+		}
+		// Round-trip through the wire format: LowCardinality only builds
+		// its key index when encoded, as it is when received from a server.
+		var buf proto.Buffer
+		if cs, ok := col.(column.CustomSerialization); ok {
+			if err := cs.WriteStatePrefix(&buf); err != nil {
+				t.Fatalf("write prefix %s: %v", typ, err)
+			}
+		}
+		col.Encode(&buf)
+		decoded, err := typ.Column(col.Name(), &column.ServerContext{})
+		if err != nil {
+			t.Fatalf("column %s: %v", typ, err)
+		}
+		reader := proto.NewReader(bytes.NewReader(buf.Buf))
+		if cs, ok := decoded.(column.CustomSerialization); ok {
+			if err := cs.ReadStatePrefix(reader); err != nil {
+				t.Fatalf("read prefix %s: %v", typ, err)
+			}
+		}
+		if err := decoded.Decode(reader, len(rows)); err != nil {
+			t.Fatalf("decode %s: %v", typ, err)
+		}
+		cr.cols = append(cr.cols, decoded)
+	}
+	return cr
+}
+
+func TestScanLogScoreNulls(t *testing.T) {
+	ts := time.Unix(1793800000, 0).UTC()
+	rows := newLogScoreColumns(t,
+		[]any{uint32(24), uint32(21950), ts, 19.5, 1.0, nil, nil, nil, nil, nil},
+		[]any{uint32(24), uint32(21950), ts, -5.0, -2.0, 0.25, uint32(1200), uint8(1), "warn", "err"},
+	)
+
+	row, err := scanLogScore(rows)
+	if err != nil {
+		t.Fatalf("NULL row: %v", err)
+	}
+	if row.Offset.Valid || row.Rtt.Valid {
+		t.Errorf("NULL row: offset valid %v, rtt valid %v, want both false", row.Offset.Valid, row.Rtt.Valid)
+	}
+	if row.Attributes.Leap != 0 || row.Attributes.Warning != "" || row.Attributes.Error != "" {
+		t.Errorf("NULL row: attributes = %+v, want zero leap/warning/error", row.Attributes)
+	}
+
+	rows.row = 1
+	row, err = scanLogScore(rows)
+	if err != nil {
+		t.Fatalf("value row: %v", err)
+	}
+	if row.Offset.Float64 != 0.25 || !row.Offset.Valid || row.Rtt.Int32 != 1200 || !row.Rtt.Valid {
+		t.Errorf("value row: offset %+v, rtt %+v", row.Offset, row.Rtt)
+	}
+	if row.Attributes.Leap != 1 || row.Attributes.Warning != "warn" || row.Attributes.Error != "err" {
+		t.Errorf("value row: attributes = %+v", row.Attributes)
 	}
 }
