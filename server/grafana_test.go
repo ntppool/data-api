@@ -3,6 +3,10 @@ package server
 import (
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+	"go.ntppool.org/data-api/logscores"
+	"go.ntppool.org/data-api/ntpdb"
 )
 
 func TestParseRelativeTime(t *testing.T) {
@@ -115,5 +119,46 @@ func TestParseRelativeTimeEdgeCases(t *testing.T) {
 	}
 	if !result.Equal(baseTime) {
 		t.Errorf("parseRelativeTime('0s') = %v, expected %v", result, baseTime)
+	}
+}
+
+func TestTransformToGrafanaTableFormatUsesHistoryNames(t *testing.T) {
+	h := &logscores.LogScoreHistory{
+		LogScores: []ntpdb.LogScore{{
+			MonitorID: pgtype.Int8{Int64: 7, Valid: true},
+			Ts:        pgtype.Timestamptz{Time: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC), Valid: true},
+			Score:     19.5,
+		}},
+		Monitors: map[int]string{7: "sin1"},
+	}
+
+	resp := transformToGrafanaTableFormat(h)
+	if len(resp) != 1 {
+		t.Fatalf("got %d series, want 1", len(resp))
+	}
+	if got := resp[0].Target; got != "monitor{name=sin1}" {
+		t.Errorf("Target = %q, want %q", got, "monitor{name=sin1}")
+	}
+	if got := resp[0].Tags["monitor_name"]; got != "sin1" {
+		t.Errorf("monitor_name tag = %q, want %q", got, "sin1")
+	}
+}
+
+func TestTransformToGrafanaTableFormatUnnamedMonitor(t *testing.T) {
+	h := &logscores.LogScoreHistory{
+		LogScores: []ntpdb.LogScore{{
+			MonitorID: pgtype.Int8{Int64: 0, Valid: true},
+			Ts:        pgtype.Timestamptz{Time: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC), Valid: true},
+			Score:     19.5,
+		}},
+		Monitors: map[int]string{},
+	}
+
+	resp := transformToGrafanaTableFormat(h)
+	if len(resp) != 1 {
+		t.Fatalf("got %d series, want 1", len(resp))
+	}
+	if got := resp[0].Target; got != "monitor{name=unknown}" {
+		t.Errorf("Target = %q, want %q", got, "monitor{name=unknown}")
 	}
 }

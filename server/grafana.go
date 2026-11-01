@@ -183,10 +183,9 @@ func sanitizeMonitorName(name string) string {
 }
 
 // transformToGrafanaTableFormat converts LogScoreHistory to Grafana table format
-func transformToGrafanaTableFormat(history *logscores.LogScoreHistory, monitors []ntpdb.Monitor) GrafanaTimeSeriesResponse {
+func transformToGrafanaTableFormat(history *logscores.LogScoreHistory) GrafanaTimeSeriesResponse {
 	// Group data by monitor_id (one series per monitor)
 	monitorData := make(map[int][]ntpdb.LogScore)
-	monitorInfo := make(map[int]ntpdb.Monitor)
 
 	// Group log scores by monitor ID
 	skippedInvalidMonitors := 0
@@ -219,11 +218,6 @@ func transformToGrafanaTableFormat(history *logscores.LogScoreHistory, monitors 
 		}(),
 	)
 
-	// Index monitors by ID for quick lookup
-	for _, monitor := range monitors {
-		monitorInfo[int(monitor.ID)] = monitor
-	}
-
 	var response GrafanaTimeSeriesResponse
 
 	// Create one table series per monitor
@@ -242,12 +236,10 @@ func transformToGrafanaTableFormat(history *logscores.LogScoreHistory, monitors 
 			"log_scores_count", len(logScores),
 		)
 
-		// Get monitor name from history.Monitors map or from monitor info
-		monitorName := "unknown"
-		if name, exists := history.Monitors[monitorID]; exists && name != "" {
-			monitorName = name
-		} else if monitor, exists := monitorInfo[monitorID]; exists {
-			monitorName = monitor.DisplayName()
+		// Every real monitor ID has a name; monitor ID 0 (no monitor) does not.
+		monitorName, ok := history.Monitors[monitorID]
+		if !ok {
+			monitorName = "unknown"
 		}
 
 		// Build target name and tags
@@ -399,64 +391,20 @@ func (srv *Server) scoresTimeRange(c echo.Context) error {
 		"rows_returned", len(logScores),
 	)
 
-	// Build LogScoreHistory structure for compatibility with existing functions
-	history := &logscores.LogScoreHistory{
-		LogScores: logScores,
-		Monitors:  make(map[int]string),
-	}
-
-	// Get monitor names for the returned data
-	monitorIDs := []int64{}
-	for _, ls := range logScores {
-		if ls.MonitorID.Valid {
-			monitorID := ls.MonitorID.Int64
-			if _, exists := history.Monitors[int(monitorID)]; !exists {
-				history.Monitors[int(monitorID)] = ""
-				monitorIDs = append(monitorIDs, monitorID)
-			}
-		}
-	}
-
-	log.InfoContext(ctx, "monitor processing",
-		"unique_monitor_ids", monitorIDs,
-		"monitor_count", len(monitorIDs),
-	)
-
-	// Get monitor details from database for status and display names
-	var monitors []ntpdb.Monitor
-	if len(monitorIDs) > 0 {
-		q := ntpdb.NewWrappedQuerier(ntpdb.New(srv.db))
-		logScoreMonitors, err := q.GetServerScores(ctx, ntpdb.GetServerScoresParams{
-			MonitorIDs: monitorIDs,
-			ServerID:   server.ID,
-		})
-		if err != nil {
-			log.ErrorContext(ctx, "get monitor details", "err", err)
-			// Don't fail the request, just use basic info
-		} else {
-			for _, lsm := range logScoreMonitors {
-				// Create monitor entry for transformation (we mainly need the display name)
-				tempMon := ntpdb.Monitor{
-					TlsName:  lsm.TlsName,
-					Location: lsm.Location,
-					ID:       lsm.ID,
-				}
-				monitors = append(monitors, tempMon)
-
-				// Update monitor name in history
-				history.Monitors[int(lsm.ID)] = tempMon.DisplayName()
-			}
-		}
+	history, err := logscores.NewLogScoreHistory(ctx, ntpdb.NewWrappedQuerier(ntpdb.New(srv.db)), server.ID, logScores)
+	if err != nil {
+		log.ErrorContext(ctx, "monitor names", "err", err, "server_id", server.ID)
+		span.RecordError(err)
+		return echo.NewHTTPError(http.StatusInternalServerError, "internal error")
 	}
 
 	// Transform to Grafana table format
 	log.InfoContext(ctx, "starting grafana transformation",
 		"log_scores_count", len(logScores),
-		"monitors_count", len(monitors),
 		"history_monitors", history.Monitors,
 	)
 
-	grafanaResponse := transformToGrafanaTableFormat(history, monitors)
+	grafanaResponse := transformToGrafanaTableFormat(history)
 
 	log.InfoContext(ctx, "grafana transformation complete",
 		"response_series_count", len(grafanaResponse),

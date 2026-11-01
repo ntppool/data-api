@@ -16,7 +16,7 @@ type Querier interface {
 	GetServerLogScores(ctx context.Context, arg GetServerLogScoresParams) ([]LogScore, error)
 	GetServerLogScoresByMonitorID(ctx context.Context, arg GetServerLogScoresByMonitorIDParams) ([]LogScore, error)
 	GetServerNetspeed(ctx context.Context, ip string) (int64, error)
-	GetServerScores(ctx context.Context, arg GetServerScoresParams) ([]GetServerScoresRow, error)
+	GetServerScoresByMonitorIDs(ctx context.Context, arg GetServerScoresByMonitorIDsParams) ([]GetServerScoresByMonitorIDsRow, error)
 	GetZoneByName(ctx context.Context, name string) (Zone, error)
 	GetZoneCounts(ctx context.Context, zoneID int64) ([]ZoneServerCount, error)
 	GetZoneStatsData(ctx context.Context) ([]GetZoneStatsDataRow, error)

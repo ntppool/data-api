@@ -2,6 +2,7 @@ package logscores
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -16,8 +17,11 @@ import (
 
 type LogScoreHistory struct {
 	LogScores []ntpdb.LogScore
-	Monitors  map[int]string
-	// MonitorIDs []uint32
+	// Monitors has a display name for every monitor ID in LogScores.
+	Monitors map[int]string
+	// MonitorRows has the monitors row for each monitor ID in LogScores
+	// that has one.
+	MonitorRows map[int]ntpdb.Monitor
 }
 
 func GetHistoryClickHouse(ctx context.Context, ch *chdb.ClickHouse, db *pgxpool.Pool, serverID, monitorID int64, since time.Time, count int, fullHistory bool) (*LogScoreHistory, error) {
@@ -41,15 +45,7 @@ func GetHistoryClickHouse(ctx context.Context, ch *chdb.ClickHouse, db *pgxpool.
 
 	q := ntpdb.NewWrappedQuerier(ntpdb.New(db))
 
-	monitors, err := getMonitorNames(ctx, ls, q)
-	if err != nil {
-		return nil, err
-	}
-
-	return &LogScoreHistory{
-		LogScores: ls,
-		Monitors:  monitors,
-	}, nil
+	return NewLogScoreHistory(ctx, q, serverID, ls)
 }
 
 func GetHistoryPostgres(ctx context.Context, db *pgxpool.Pool, serverID, monitorID int64, since time.Time, count int) (*LogScoreHistory, error) {
@@ -84,30 +80,33 @@ func GetHistoryPostgres(ctx context.Context, db *pgxpool.Pool, serverID, monitor
 		return nil, err
 	}
 
-	monitors, err := getMonitorNames(ctx, ls, q)
-	if err != nil {
-		return nil, err
-	}
-
-	return &LogScoreHistory{
-		LogScores: ls,
-		Monitors:  monitors,
-		// MonitorIDs: monitorIDs,
-	}, nil
+	return NewLogScoreHistory(ctx, q, serverID, ls)
 }
 
-func getMonitorNames(ctx context.Context, ls []ntpdb.LogScore, q ntpdb.QuerierTx) (map[int]string, error) {
-	monitors := map[int]string{}
+// NewLogScoreHistory builds a LogScoreHistory for ls, loading the monitors
+// rows for the monitor IDs in the data. Every monitor ID in ls (other than
+// 0) gets a name; a monitor ID with no monitors row is named by its ID and
+// logged.
+func NewLogScoreHistory(ctx context.Context, q ntpdb.Querier, serverID int64, ls []ntpdb.LogScore) (*LogScoreHistory, error) {
+	h := &LogScoreHistory{
+		LogScores:   ls,
+		Monitors:    map[int]string{},
+		MonitorRows: map[int]ntpdb.Monitor{},
+	}
+
 	monitorIDs := []int64{}
 	for _, l := range ls {
-		if !l.MonitorID.Valid {
-			continue
+		// ClickHouse stores a NULL monitor_id (the server's overall
+		// score in old data) as 0; neither is a monitor.
+		if l.MonitorID.Valid && l.MonitorID.Int64 != 0 {
+			monitorIDs = append(monitorIDs, l.MonitorID.Int64)
 		}
-		mID := l.MonitorID.Int64
-		if _, ok := monitors[int(mID)]; !ok {
-			monitors[int(mID)] = ""
-			monitorIDs = append(monitorIDs, mID)
-		}
+	}
+	slices.Sort(monitorIDs)
+	monitorIDs = slices.Compact(monitorIDs)
+
+	if len(monitorIDs) == 0 {
+		return h, nil
 	}
 
 	dbmons, err := q.GetMonitorsByID(ctx, monitorIDs)
@@ -115,7 +114,18 @@ func getMonitorNames(ctx context.Context, ls []ntpdb.LogScore, q ntpdb.QuerierTx
 		return nil, err
 	}
 	for _, m := range dbmons {
-		monitors[int(m.ID)] = m.DisplayName()
+		h.MonitorRows[int(m.ID)] = m
 	}
-	return monitors, nil
+
+	for _, id := range monitorIDs {
+		if m, ok := h.MonitorRows[int(id)]; ok {
+			h.Monitors[int(id)] = m.DisplayName()
+			continue
+		}
+		logger.FromContext(ctx).WarnContext(ctx, "monitor in log scores has no monitors row",
+			"server_id", serverID, "monitor_id", id)
+		h.Monitors[int(id)] = (&ntpdb.Monitor{ID: id}).DisplayName()
+	}
+
+	return h, nil
 }

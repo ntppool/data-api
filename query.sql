@@ -58,13 +58,9 @@ where
 select * from monitors
 where id = ANY(sqlc.arg('MonitorIDs')::bigint[]);
 
--- name: GetServerScores :many
-select
-    m.id, m.hostname, m.tls_name, m.location, m.type,
-    ss.score_raw, ss.score_ts, ss.status
-  from server_scores ss
-    inner join monitors m
-      on (m.id=ss.monitor_id)
+-- name: GetServerScoresByMonitorIDs :many
+select monitor_id, score_raw, score_ts, status
+  from server_scores
 where
   server_id = $1 AND
   monitor_id = ANY(sqlc.arg('MonitorIDs')::bigint[]);

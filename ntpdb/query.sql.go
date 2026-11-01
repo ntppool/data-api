@@ -259,49 +259,37 @@ func (q *Queries) GetServerNetspeed(ctx context.Context, ip string) (int64, erro
 	return netspeed, err
 }
 
-const getServerScores = `-- name: GetServerScores :many
-select
-    m.id, m.hostname, m.tls_name, m.location, m.type,
-    ss.score_raw, ss.score_ts, ss.status
-  from server_scores ss
-    inner join monitors m
-      on (m.id=ss.monitor_id)
+const getServerScoresByMonitorIDs = `-- name: GetServerScoresByMonitorIDs :many
+select monitor_id, score_raw, score_ts, status
+  from server_scores
 where
   server_id = $1 AND
   monitor_id = ANY($2::bigint[])
 `
 
-type GetServerScoresParams struct {
+type GetServerScoresByMonitorIDsParams struct {
 	ServerID   int64   `db:"server_id" json:"server_id"`
 	MonitorIDs []int64 `db:"MonitorIDs" json:"MonitorIDs"`
 }
 
-type GetServerScoresRow struct {
-	ID       int64              `db:"id" json:"id"`
-	Hostname string             `db:"hostname" json:"hostname"`
-	TlsName  pgtype.Text        `db:"tls_name" json:"tls_name"`
-	Location string             `db:"location" json:"location"`
-	Type     MonitorsType       `db:"type" json:"type"`
-	ScoreRaw float64            `db:"score_raw" json:"score_raw"`
-	ScoreTs  pgtype.Timestamptz `db:"score_ts" json:"score_ts"`
-	Status   ServerScoresStatus `db:"status" json:"status"`
+type GetServerScoresByMonitorIDsRow struct {
+	MonitorID int64              `db:"monitor_id" json:"monitor_id"`
+	ScoreRaw  float64            `db:"score_raw" json:"score_raw"`
+	ScoreTs   pgtype.Timestamptz `db:"score_ts" json:"score_ts"`
+	Status    ServerScoresStatus `db:"status" json:"status"`
 }
 
-func (q *Queries) GetServerScores(ctx context.Context, arg GetServerScoresParams) ([]GetServerScoresRow, error) {
-	rows, err := q.db.Query(ctx, getServerScores, arg.ServerID, arg.MonitorIDs)
+func (q *Queries) GetServerScoresByMonitorIDs(ctx context.Context, arg GetServerScoresByMonitorIDsParams) ([]GetServerScoresByMonitorIDsRow, error) {
+	rows, err := q.db.Query(ctx, getServerScoresByMonitorIDs, arg.ServerID, arg.MonitorIDs)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []GetServerScoresRow
+	var items []GetServerScoresByMonitorIDsRow
 	for rows.Next() {
-		var i GetServerScoresRow
+		var i GetServerScoresByMonitorIDsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.Hostname,
-			&i.TlsName,
-			&i.Location,
-			&i.Type,
+			&i.MonitorID,
 			&i.ScoreRaw,
 			&i.ScoreTs,
 			&i.Status,

@@ -148,7 +148,7 @@ Redirects to canonical IP format with `308 Permanent Redirect` if:
   - Use monitor ID number
   - Use monitor name prefix (e.g., "recentmedian")
 - `since`: Unix timestamp for start time
-- `source`: Data source (`m` for MySQL, `c` for ClickHouse)
+- `source`: Data source (`m` for PostgreSQL, `c` for ClickHouse)
 - `full_history`: Include full history (private IPs only)
 
 #### JSON Response Format (`mode=json`)
@@ -168,7 +168,7 @@ Redirects to canonical IP format with `308 Permanent Redirect` if:
     {
       "id": 123,
       "name": "recentmedian.scores.ntp.dev",
-      "type": "ntp",
+      "type": "monitor",
       "ts": "2022-01-01T12:00:00Z",
       "score": 19.5,
       "status": "active",
@@ -180,6 +180,16 @@ Redirects to canonical IP format with `308 Permanent Redirect` if:
   }
 }
 ```
+
+`monitors` has one entry per monitor in `history`, sorted by `id`.
+
+- `type`: `monitor` or `score`. For a monitor ID with no monitor record
+  (which shouldn't happen), `name` is the ID and `type` is `""`.
+- `ts`, `score`, `status`: the monitor's current values for the server, not
+  values for the requested window. All three are `null` when the monitor no
+  longer has an assignment for the server.
+- `avg_rtt`: average RTT in milliseconds over the returned `history`; omitted
+  when there is no RTT data for the monitor.
 
 #### CSV Response Format (`mode=log`)
 Returns CSV data with headers:

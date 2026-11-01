@@ -6,10 +6,12 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -276,18 +278,9 @@ func (srv *Server) historyJSON(ctx context.Context, c echo.Context, server ntpdb
 		Rtt       *float64 `json:"rtt,omitempty"`
 	}
 
-	type MonitorEntry struct {
-		ID     int64    `json:"id"`
-		Name   string   `json:"name"`
-		Type   string   `json:"type"`
-		Ts     string   `json:"ts"`
-		Score  float64  `json:"score"`
-		Status string   `json:"status"`
-		AvgRtt *float64 `json:"avg_rtt,omitempty"`
-	}
 	res := struct {
-		History  []ScoresEntry  `json:"history"`
-		Monitors []MonitorEntry `json:"monitors"`
+		History  []ScoresEntry         `json:"history"`
+		Monitors []historyMonitorEntry `json:"monitors"`
 		Server   struct {
 			IP string `json:"ip"`
 		} `json:"server"`
@@ -296,68 +289,29 @@ func (srv *Server) historyJSON(ctx context.Context, c echo.Context, server ntpdb
 	}
 	res.Server.IP = server.Ip
 
-	// log.InfoContext(ctx, "monitor id list", "ids", history.MonitorIDs)
+	var scores []ntpdb.GetServerScoresByMonitorIDsRow
+	if len(history.Monitors) > 0 {
+		monitorIDs := []int64{}
+		for k := range history.Monitors {
+			monitorIDs = append(monitorIDs, int64(k))
+		}
 
-	monitorIDs := []int64{}
-	for k := range history.Monitors {
-		monitorIDs = append(monitorIDs, int64(k))
-	}
-
-	q := ntpdb.NewWrappedQuerier(ntpdb.New(srv.db))
-	logScoreMonitors, err := q.GetServerScores(ctx,
-		ntpdb.GetServerScoresParams{
-			MonitorIDs: monitorIDs,
-			ServerID:   server.ID,
-		},
-	)
-	if err != nil {
-		span.RecordError(err)
-		log.ErrorContext(ctx, "GetServerScores", "err", err)
-		return c.String(http.StatusInternalServerError, "err")
-	}
-
-	// log.InfoContext(ctx, "got logScoreMonitors", "count", len(logScoreMonitors))
-
-	// Calculate average RTT per monitor
-	monitorRttSums := make(map[int64]float64)
-	monitorRttCounts := make(map[int64]int)
-
-	for _, ls := range history.LogScores {
-		if ls.MonitorID.Valid && ls.Rtt.Valid {
-			monitorID := ls.MonitorID.Int64
-			monitorRttSums[monitorID] += float64(ls.Rtt.Int32) / 1000.0
-			monitorRttCounts[monitorID]++
+		q := ntpdb.NewWrappedQuerier(ntpdb.New(srv.db))
+		var err error
+		scores, err = q.GetServerScoresByMonitorIDs(ctx,
+			ntpdb.GetServerScoresByMonitorIDsParams{
+				MonitorIDs: monitorIDs,
+				ServerID:   server.ID,
+			},
+		)
+		if err != nil {
+			span.RecordError(err)
+			log.ErrorContext(ctx, "GetServerScoresByMonitorIDs", "err", err)
+			return c.String(http.StatusInternalServerError, "err")
 		}
 	}
 
-	for _, lsm := range logScoreMonitors {
-		score := math.Round(lsm.ScoreRaw*10) / 10 // round to one decimal
-
-		tempMon := ntpdb.Monitor{
-			//			Hostname: lsm.Hostname,
-			TlsName:  lsm.TlsName,
-			Location: lsm.Location,
-			ID:       lsm.ID,
-		}
-		name := tempMon.DisplayName()
-
-		me := MonitorEntry{
-			ID:     lsm.ID,
-			Name:   name,
-			Type:   string(lsm.Type),
-			Ts:     lsm.ScoreTs.Time.Format(time.RFC3339),
-			Score:  score,
-			Status: string(lsm.Status),
-		}
-
-		// Add average RTT if available
-		if count, exists := monitorRttCounts[lsm.ID]; exists && count > 0 {
-			avgRtt := monitorRttSums[lsm.ID] / float64(count)
-			me.AvgRtt = &avgRtt
-		}
-
-		res.Monitors = append(res.Monitors, me)
-	}
+	res.Monitors = monitorEntries(history, scores)
 
 	for i, ls := range history.LogScores {
 		x := float64(1000000000000)
@@ -472,4 +426,66 @@ func setHistoryCacheControl(c echo.Context, history *logscores.LogScoreHistory) 
 			hdr.Set("Cache-Control", "s-maxage=90,max-age=120")
 		}
 	}
+}
+
+type historyMonitorEntry struct {
+	ID     int64    `json:"id"`
+	Name   string   `json:"name"`
+	Type   string   `json:"type"`
+	Ts     *string  `json:"ts"`
+	Score  *float64 `json:"score"`
+	Status *string  `json:"status"`
+	AvgRtt *float64 `json:"avg_rtt,omitempty"`
+}
+
+// monitorEntries builds the monitors list for the history JSON: one entry per
+// monitor in history, sorted by ID. It returns nil when history has no
+// monitors.
+func monitorEntries(history *logscores.LogScoreHistory, scores []ntpdb.GetServerScoresByMonitorIDsRow) []historyMonitorEntry {
+	// Calculate average RTT per monitor
+	monitorRttSums := make(map[int64]float64)
+	monitorRttCounts := make(map[int64]int)
+
+	for _, ls := range history.LogScores {
+		if ls.MonitorID.Valid && ls.Rtt.Valid {
+			monitorID := ls.MonitorID.Int64
+			monitorRttSums[monitorID] += float64(ls.Rtt.Int32) / 1000.0
+			monitorRttCounts[monitorID]++
+		}
+	}
+
+	scoreByMonitor := make(map[int64]ntpdb.GetServerScoresByMonitorIDsRow, len(scores))
+	for _, ss := range scores {
+		scoreByMonitor[ss.MonitorID] = ss
+	}
+
+	var entries []historyMonitorEntry
+	for _, id := range slices.Sorted(maps.Keys(history.Monitors)) {
+		monitorID := int64(id)
+		me := historyMonitorEntry{
+			ID:   monitorID,
+			Name: history.Monitors[id],
+			Type: string(history.MonitorRows[id].Type),
+		}
+
+		// ts, score and status are the current server_scores values;
+		// nil when the monitor has no server_scores row for the server.
+		if ss, ok := scoreByMonitor[monitorID]; ok {
+			score := math.Round(ss.ScoreRaw*10) / 10 // round to one decimal
+			ts := ss.ScoreTs.Time.Format(time.RFC3339)
+			status := string(ss.Status)
+			me.Ts = &ts
+			me.Score = &score
+			me.Status = &status
+		}
+
+		// Add average RTT if available
+		if count, exists := monitorRttCounts[monitorID]; exists && count > 0 {
+			avgRtt := monitorRttSums[monitorID] / float64(count)
+			me.AvgRtt = &avgRtt
+		}
+
+		entries = append(entries, me)
+	}
+	return entries
 }
