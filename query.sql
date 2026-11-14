@@ -91,9 +91,12 @@ select * from zone_server_counts
   order by date;
 
 -- name: GetServerZoneNames :many
+-- Only zones that answer DNS queries: every server is also in "."
+-- (All Pool Servers), which has dns = false.
 SELECT z.name
 FROM zones z
   INNER JOIN server_zones sz ON (sz.zone_id = z.id)
   INNER JOIN servers s ON (s.id = sz.server_id)
 WHERE s.ip = $1
+  AND z.dns
 ORDER BY z.name;

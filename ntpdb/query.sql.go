@@ -310,9 +310,12 @@ FROM zones z
   INNER JOIN server_zones sz ON (sz.zone_id = z.id)
   INNER JOIN servers s ON (s.id = sz.server_id)
 WHERE s.ip = $1
+  AND z.dns
 ORDER BY z.name
 `
 
+// Only zones that answer DNS queries: every server is also in "."
+// (All Pool Servers), which has dns = false.
 func (q *Queries) GetServerZoneNames(ctx context.Context, ip string) ([]string, error) {
 	rows, err := q.db.Query(ctx, getServerZoneNames, ip)
 	if err != nil {
