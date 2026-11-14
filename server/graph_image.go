@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/go-retryablehttp"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel/attribute"
@@ -21,7 +21,7 @@ import (
 	"go.ntppool.org/common/tracing"
 )
 
-func (srv *Server) graphImage(c echo.Context) error {
+func (srv *Server) graphImage(c *echo.Context) error {
 	log := logger.Setup()
 	ctx, span := tracing.Tracer().Start(c.Request().Context(), "graphImage")
 	defer span.End()

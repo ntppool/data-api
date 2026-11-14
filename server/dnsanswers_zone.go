@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"golang.org/x/sync/errgroup"
 
 	"go.ntppool.org/common/logger"
@@ -18,7 +18,7 @@ import (
 
 // dnsAnswersByZone is the calculation and format by answering zone, over a
 // fixed 72-hour window with the netspeed in effect in each 5-minute bucket.
-func (srv *Server) dnsAnswersByZone(c echo.Context, ip netip.Addr) error {
+func (srv *Server) dnsAnswersByZone(c *echo.Context, ip netip.Addr) error {
 	ctx := c.Request().Context()
 	serverIP := ip.String()
 	log := logger.Setup().With("server", serverIP)

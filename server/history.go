@@ -18,7 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"go.ntppool.org/common/logger"
 	"go.ntppool.org/common/tracing"
 	"go.ntppool.org/data-api/logscores"
@@ -72,7 +72,7 @@ type historyParameters struct {
 	fullHistory bool
 }
 
-func (srv *Server) getHistoryParameters(ctx context.Context, c echo.Context, server ntpdb.Server) (historyParameters, error) {
+func (srv *Server) getHistoryParameters(ctx context.Context, c *echo.Context, server ntpdb.Server) (historyParameters, error) {
 	log := logger.FromContext(ctx)
 
 	p := historyParameters{}
@@ -137,7 +137,7 @@ func (srv *Server) getHistoryParameters(ctx context.Context, c echo.Context, ser
 			})
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
-					return p, echo.NewHTTPError(http.StatusNotFound, "monitor not found").WithInternal(err)
+					return p, echo.NewHTTPError(http.StatusNotFound, "monitor not found").Wrap(err)
 				}
 				log.WarnContext(ctx, "could not find monitor", "name", monitorParam, "ip_version", server.IpVersion, "err", err)
 				return p, echo.NewHTTPError(http.StatusNotFound, "monitor not found (sql)")
@@ -173,12 +173,12 @@ func (srv *Server) getHistoryParameters(ctx context.Context, c echo.Context, ser
 	return p, nil
 }
 
-func (srv *Server) getHistoryPostgres(ctx context.Context, _ echo.Context, p historyParameters) (*logscores.LogScoreHistory, error) {
+func (srv *Server) getHistoryPostgres(ctx context.Context, _ *echo.Context, p historyParameters) (*logscores.LogScoreHistory, error) {
 	ls, err := logscores.GetHistoryPostgres(ctx, srv.db, p.server.ID, p.monitorID, p.since, p.limit)
 	return ls, err
 }
 
-func (srv *Server) history(c echo.Context) error {
+func (srv *Server) history(c *echo.Context) error {
 	log := logger.Setup()
 	ctx, span := tracing.Tracer().Start(c.Request().Context(), "history")
 	defer span.End()
@@ -264,7 +264,7 @@ func (srv *Server) history(c echo.Context) error {
 	}
 }
 
-func (srv *Server) historyJSON(ctx context.Context, c echo.Context, server ntpdb.Server, history *logscores.LogScoreHistory) error {
+func (srv *Server) historyJSON(ctx context.Context, c *echo.Context, server ntpdb.Server, history *logscores.LogScoreHistory) error {
 	log := logger.Setup()
 	ctx, span := tracing.Tracer().Start(ctx, "history.json")
 	defer span.End()
@@ -337,7 +337,7 @@ func (srv *Server) historyJSON(ctx context.Context, c echo.Context, server ntpdb
 	return c.JSON(http.StatusOK, res)
 }
 
-func (srv *Server) historyCSV(ctx context.Context, c echo.Context, history *logscores.LogScoreHistory) error {
+func (srv *Server) historyCSV(ctx context.Context, c *echo.Context, history *logscores.LogScoreHistory) error {
 	log := logger.Setup()
 	ctx, span := tracing.Tracer().Start(ctx, "history.csv")
 	defer span.End()
@@ -412,7 +412,7 @@ func (srv *Server) historyCSV(ctx context.Context, c echo.Context, history *logs
 	return c.Blob(http.StatusOK, "text/plain", b.Bytes())
 }
 
-func setHistoryCacheControl(c echo.Context, history *logscores.LogScoreHistory) {
+func setHistoryCacheControl(c *echo.Context, history *logscores.LogScoreHistory) {
 	hdr := c.Response().Header()
 	if len(history.LogScores) == 0 ||
 		// cache for longer if data hasn't updated for a while; or we didn't

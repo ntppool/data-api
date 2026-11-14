@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"go.ntppool.org/common/logger"
 	"go.ntppool.org/common/tracing"
 	"go.ntppool.org/data-api/logscores"
@@ -93,7 +93,7 @@ func parseRelativeTime(relativeTimeStr string, baseTime time.Time) (time.Time, e
 	return baseTime.Add(duration), nil
 }
 
-func (srv *Server) parseTimeRangeParams(ctx context.Context, c echo.Context, server ntpdb.Server) (timeRangeParams, error) {
+func (srv *Server) parseTimeRangeParams(ctx context.Context, c *echo.Context, server ntpdb.Server) (timeRangeParams, error) {
 	log := logger.FromContext(ctx)
 
 	// Start with existing parameter parsing logic
@@ -319,7 +319,7 @@ func transformToGrafanaTableFormat(history *logscores.LogScoreHistory) GrafanaTi
 }
 
 // scoresTimeRange handles Grafana time range requests for NTP server scores
-func (srv *Server) scoresTimeRange(c echo.Context) error {
+func (srv *Server) scoresTimeRange(c *echo.Context) error {
 	log := logger.Setup()
 	ctx, span := tracing.Tracer().Start(c.Request().Context(), "scoresTimeRange")
 	defer span.End()
@@ -455,7 +455,7 @@ func (srv *Server) scoresTimeRange(c echo.Context) error {
 }
 
 // testGrafanaTable returns sample data in Grafana table format for validation
-func (srv *Server) testGrafanaTable(c echo.Context) error {
+func (srv *Server) testGrafanaTable(c *echo.Context) error {
 	log := logger.Setup()
 	ctx, span := tracing.Tracer().Start(c.Request().Context(), "testGrafanaTable")
 	defer span.End()

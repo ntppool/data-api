@@ -6,7 +6,7 @@ import (
 	"net/netip"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"go.opentelemetry.io/otel/attribute"
 	"golang.org/x/sync/errgroup"
 
@@ -24,7 +24,7 @@ const (
 // const pointBasis = 1000
 // const pointSymbol = "‰"
 
-func (srv *Server) dnsAnswers(c echo.Context) error {
+func (srv *Server) dnsAnswers(c *echo.Context) error {
 	log := logger.Setup()
 	ctx, span := tracing.Tracer().Start(c.Request().Context(), "dnsanswers")
 	defer span.End()
@@ -64,7 +64,7 @@ func (srv *Server) dnsAnswers(c echo.Context) error {
 }
 
 // dnsAnswersByCountry is the calculation and format by client country.
-func (srv *Server) dnsAnswersByCountry(c echo.Context, ip netip.Addr) error {
+func (srv *Server) dnsAnswersByCountry(c *echo.Context, ip netip.Addr) error {
 	log := logger.Setup().With("server_param", c.Param("server"))
 
 	queryGroup, ctx := errgroup.WithContext(c.Request().Context())

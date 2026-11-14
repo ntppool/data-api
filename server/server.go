@@ -12,12 +12,12 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/labstack/echo-contrib/echoprometheus"
-	"github.com/labstack/echo/v4"
-	"github.com/labstack/echo/v4/middleware"
-	slogecho "github.com/samber/slog-echo"
+	"github.com/labstack/echo-contrib/v5/echoprometheus"
+	echootel "github.com/labstack/echo-otel/v5"
+	"github.com/labstack/echo/v5"
+	"github.com/labstack/echo/v5/middleware"
+	slogecho "github.com/samber/slog-echo/v2"
 
-	"go.opentelemetry.io/contrib/instrumentation/github.com/labstack/echo/otelecho"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
@@ -147,9 +147,7 @@ func (srv *Server) Run() error {
 	})
 
 	e := echo.New()
-	srv.tpShutdown = append(srv.tpShutdown, e.Shutdown)
-
-	e.Debug = false
+	e.Logger = log
 
 	trustOptions := []echo.TrustOption{
 		echo.TrustLoopback(true),
@@ -172,7 +170,19 @@ func (srv *Server) Run() error {
 	e.Use(echoprometheus.NewMiddlewareWithConfig(echoprometheus.MiddlewareConfig{
 		Registerer: srv.metrics.Registry(),
 	}))
-	e.Use(otelecho.Middleware("data-api"))
+
+	otelmw, err := echootel.Config{
+		SpanStartAttributes: func(c *echo.Context, _ *echootel.Values, attrs []attribute.KeyValue) []attribute.KeyValue {
+			if q := c.QueryString(); len(q) > 0 {
+				attrs = append(attrs, attribute.String("url.query", q))
+			}
+			return attrs
+		},
+	}.ToMiddleware()
+	if err != nil {
+		return fmt.Errorf("otel middleware: %w", err)
+	}
+	e.Use(otelmw)
 
 	logConfig := slogecho.DefaultConfig()
 	logConfig.WithTraceID = false // done by logger already
@@ -182,18 +192,8 @@ func (srv *Server) Run() error {
 
 	e.Use(
 		func(next echo.HandlerFunc) echo.HandlerFunc {
-			return func(c echo.Context) error {
-				request := c.Request()
-
-				span := trace.SpanFromContext(request.Context())
-				span.SetAttributes(attribute.String("http.real_ip", c.RealIP()))
-
-				// since the Go library (temporarily?) isn't including this
-				span.SetAttributes(attribute.String("url.path", c.Request().RequestURI))
-				if q := c.QueryString(); len(q) > 0 {
-					span.SetAttributes(attribute.String("url.query", q))
-				}
-
+			return func(c *echo.Context) error {
+				span := trace.SpanFromContext(c.Request().Context())
 				c.Response().Header().Set("Traceparent", span.SpanContext().TraceID().String())
 
 				return next(c)
@@ -204,35 +204,37 @@ func (srv *Server) Run() error {
 	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
 		vinfo := version.VersionInfo()
 		v := "data-api/" + vinfo.Version + "+" + vinfo.GitRevShort
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			c.Response().Header().Set(echo.HeaderServer, v)
 			return next(c)
 		}
 	})
 
 	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
-		AllowOrigins: []string{
-			"http://localhost", "http://localhost:5173", "http://localhost:5174", "http://localhost:8080",
-			"https://www.ntppool.org", "https://*.ntppool.org",
-			"https://web.beta.grundclock.com", "https://manage.beta.grundclock.com",
-			"https://*.askdev.grundclock.com",
-		},
-		AllowHeaders: []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept},
+		UnsafeAllowOriginFunc: corsAllowOrigin(corsOrigins),
+		AllowHeaders:          []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept},
 	}))
 
 	e.Pre(middleware.Rewrite(map[string]string{
 		"/api/data/*": "/api/$1",
 	}))
 
-	e.Use(middleware.RecoverWithConfig(middleware.RecoverConfig{
-		LogErrorFunc: func(c echo.Context, err error, stack []byte) error {
-			log.ErrorContext(c.Request().Context(), err.Error(), "stack", string(stack))
-			fmt.Println(string(stack))
+	// Log the stack of recovered panics and strip it from the error
+	// passed back up to the access log and otel middleware.
+	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			err := next(c)
+			var pse *middleware.PanicStackError
+			if errors.As(err, &pse) {
+				log.ErrorContext(c.Request().Context(), "panic recovered", "panic", pse.Err.Error(), "stack", string(pse.Stack))
+				return &middleware.PanicStackError{Err: pse.Err}
+			}
 			return err
-		},
-	}))
+		}
+	})
+	e.Use(middleware.RecoverWithConfig(middleware.RecoverConfig{DisableStackAll: true}))
 
-	e.GET("/hello", func(c echo.Context) error {
+	e.GET("/hello", func(c *echo.Context) error {
 		ctx := c.Request().Context()
 		ctx, span := tracing.Tracer().Start(ctx, "hello")
 		defer span.End()
@@ -249,7 +251,7 @@ func (srv *Server) Run() error {
 	e.GET("/api/v2/server/scores/:server/:mode", srv.scoresTimeRange)
 
 	if len(ntpconf.WebHostname()) > 0 {
-		e.POST("/api/server/scores/:server/:mode", func(c echo.Context) error {
+		e.POST("/api/server/scores/:server/:mode", func(c *echo.Context) error {
 			// POST requests used to work, so make them not error out
 			mode := c.Param("mode")
 			server := c.Param("server")
@@ -268,7 +270,18 @@ func (srv *Server) Run() error {
 	e.GET("/api/zone/counts/:zone_name", srv.zoneCounts)
 
 	g.Go(func() error {
-		return e.Start(":8030")
+		var shutdownErr error
+		sc := echo.StartConfig{
+			Address:         ":8030",
+			GracefulTimeout: 5 * time.Second,
+			OnShutdownError: func(err error) {
+				shutdownErr = err
+			},
+		}
+		if err := sc.Start(ctx, e); err != nil {
+			return err
+		}
+		return shutdownErr
 	})
 
 	return g.Wait()
@@ -286,7 +299,7 @@ func (srv *Server) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (srv *Server) userCountryData(c echo.Context) error {
+func (srv *Server) userCountryData(c *echo.Context) error {
 	log := logger.Setup()
 	ctx, span := tracing.Tracer().Start(c.Request().Context(), "userCountryData")
 	defer span.End()
@@ -316,7 +329,7 @@ func (srv *Server) userCountryData(c echo.Context) error {
 	})
 }
 
-func (srv *Server) dnsQueryCounts(c echo.Context) error {
+func (srv *Server) dnsQueryCounts(c *echo.Context) error {
 	log := logger.Setup()
 	ctx, span := tracing.Tracer().Start(c.Request().Context(), "dnsQueryCounts")
 	defer span.End()

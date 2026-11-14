@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-The **NTP Pool data API server**: a Go REST API (Echo v4) behind ntppool.org. It reads operational data (servers, zones, monitors) from PostgreSQL and analytics data (DNS query logs, log scores) from ClickHouse. Endpoints are documented in `API.md`.
+The **NTP Pool data API server**: a Go REST API (Echo v5) behind ntppool.org. It reads operational data (servers, zones, monitors) from PostgreSQL and analytics data (DNS query logs, log scores) from ClickHouse. Endpoints are documented in `API.md`.
 
 ## Commands
 
