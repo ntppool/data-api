@@ -130,8 +130,8 @@ The numbers cover a fixed 72-hour window ending at the last 5-minute boundary (U
 - `Global`
   - `Count`: All the server's answers of the query type, from every zone, including zones it has since left
   - `Points`: `Count` as a share of all answers of the query type (basis: 10,000)
-- `Zones`: One entry per current zone of the server, sorted by `Count`, largest first. A zone the server got no answers from is included with `Count` and `Points` 0, so its `Netspeed` can be compared against them. Empty (`[]`) for a server in no zone.
-  - `Zone`: Zone name; `@` is the global zone
+- `Zones`: One entry per current zone of the server, sorted by `Count`, largest first, except the global zone `@` (`Global` covers all of the server's answers) and zones that don't answer DNS queries. A zone the server got no answers from is included with `Count` and `Points` 0, so its `Netspeed` can be compared against them. Empty (`[]`) for a server in no other zone.
+  - `Zone`: Zone name, a country (`dk`) or a continent (`europe`)
   - `Count`: The server's answers from the zone
   - `Points`: `Count` as a share of all answers from the zone (basis: 10,000)
   - `Netspeed`: The share the server's netspeed history leads us to expect, using the server's and the zone's netspeed in each 5-minute bucket (basis: 10,000). Left out when the zone has no netspeed history in the window.

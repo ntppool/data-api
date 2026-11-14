@@ -18,7 +18,9 @@ type Querier interface {
 	GetServerNetspeed(ctx context.Context, ip string) (int64, error)
 	GetServerScoresByMonitorIDs(ctx context.Context, arg GetServerScoresByMonitorIDsParams) ([]GetServerScoresByMonitorIDsRow, error)
 	// Only zones that answer DNS queries: every server is also in "."
-	// (All Pool Servers), which has dns = false.
+	// (All Pool Servers), which has dns = false. "@" is left out too:
+	// Global already has all of the server's answers, and "@" only answers
+	// the few queries no other zone takes.
 	GetServerZoneNames(ctx context.Context, ip string) ([]string, error)
 	GetZoneByName(ctx context.Context, name string) (Zone, error)
 	GetZoneCounts(ctx context.Context, zoneID int64) ([]ZoneServerCount, error)

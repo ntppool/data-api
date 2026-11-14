@@ -311,11 +311,14 @@ FROM zones z
   INNER JOIN servers s ON (s.id = sz.server_id)
 WHERE s.ip = $1
   AND z.dns
+  AND z.name <> '@'
 ORDER BY z.name
 `
 
 // Only zones that answer DNS queries: every server is also in "."
-// (All Pool Servers), which has dns = false.
+// (All Pool Servers), which has dns = false. "@" is left out too:
+// Global already has all of the server's answers, and "@" only answers
+// the few queries no other zone takes.
 func (q *Queries) GetServerZoneNames(ctx context.Context, ip string) ([]string, error) {
 	rows, err := q.db.Query(ctx, getServerZoneNames, ip)
 	if err != nil {

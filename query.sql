@@ -92,11 +92,14 @@ select * from zone_server_counts
 
 -- name: GetServerZoneNames :many
 -- Only zones that answer DNS queries: every server is also in "."
--- (All Pool Servers), which has dns = false.
+-- (All Pool Servers), which has dns = false. "@" is left out too:
+-- Global already has all of the server's answers, and "@" only answers
+-- the few queries no other zone takes.
 SELECT z.name
 FROM zones z
   INNER JOIN server_zones sz ON (sz.zone_id = z.id)
   INNER JOIN servers s ON (s.id = sz.server_id)
 WHERE s.ip = $1
   AND z.dns
+  AND z.name <> '@'
 ORDER BY z.name;
