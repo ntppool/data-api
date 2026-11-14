@@ -49,4 +49,4 @@ sqlc and gowrap are `tool` entries in `go.mod` (run as `go tool sqlc`, `go tool 
 
 ## CI
 
-Woodpecker (`.woodpecker.yaml`) runs `go mod vendor` (private `go.ntppool.org` modules from gitea.develooper.com), then `go test -v ./...` and `go build ./...`, then goreleaser (`scripts/run-goreleaser`) and a Docker build. `vendor/` is gitignored.
+Woodpecker (`.woodpecker.yaml`) uses woodpecker-std markers (`go-test`, `go-build`, `docker`), expanded by the woodpecker-std config extension (docs in `../woodpecker-std/docs`). `go-test` downloads modules (`private_modules` for the `go.ntppool.org` modules on gitea.develooper.com), then runs `go test -v ./...` and `go build ./...`. `go-build` builds `dist/data-api`, which the `Dockerfile` copies; `docker` builds the image with kaniko and pushes `ntppool/data-api` (dry run on pull requests).
