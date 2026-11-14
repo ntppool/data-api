@@ -26,9 +26,27 @@ const (
 // const pointBasis = 1000
 // const pointSymbol = "‰"
 
+// dnsAnswersFunc computes and writes one format of the DNS answers API.
+type dnsAnswersFunc func(ctx context.Context, c *echo.Context, log *slog.Logger, ip netip.Addr) error
+
+// dnsAnswers is the format by client country, at
+// /api/server/dns/answers/{server}.
 func (srv *Server) dnsAnswers(c *echo.Context) error {
+	return srv.dnsAnswersRequest(c, "dnsanswers", "", srv.dnsAnswersByCountry)
+}
+
+// dnsAnswersZone is the format by answering zone, at
+// /api/server/dns/answers/zone/{server}.
+func (srv *Server) dnsAnswersZone(c *echo.Context) error {
+	return srv.dnsAnswersRequest(c, "dnsanswers zone", "zone/", srv.dnsAnswersByZone)
+}
+
+// dnsAnswersRequest parses the server parameter and redirects to the
+// canonical URL (path below /api/data/server/dns/answers/ plus the IP)
+// before calling compute.
+func (srv *Server) dnsAnswersRequest(c *echo.Context, spanName, path string, compute dnsAnswersFunc) error {
 	log := logger.Setup()
-	ctx, span := tracing.Tracer().Start(c.Request().Context(), "dnsanswers")
+	ctx, span := tracing.Tracer().Start(c.Request().Context(), spanName)
 	defer span.End()
 
 	// for errors and 404s, a shorter cache time
@@ -52,13 +70,10 @@ func (srv *Server) dnsAnswers(c *echo.Context) error {
 	if ip.String() != c.Param("server") || len(c.QueryString()) > 0 {
 		// better URLs are forever
 		c.Response().Header().Set("Cache-Control", "public,max-age=10400")
-		return c.Redirect(http.StatusPermanentRedirect, "https://www.ntppool.org/api/data/server/dns/answers/"+ip.String())
+		return c.Redirect(http.StatusPermanentRedirect, "https://www.ntppool.org/api/data/server/dns/answers/"+path+ip.String())
 	}
 
-	if srv.dnsAnswersCalc == calcZone {
-		return srv.dnsAnswersByZone(ctx, c, log, ip)
-	}
-	return srv.dnsAnswersByCountry(ctx, c, log, ip)
+	return compute(ctx, c, log, ip)
 }
 
 // answerQtype is the DNS query type that answers with the server's address.

@@ -41,38 +41,11 @@ type Server struct {
 	metrics    *metricsserver.Metrics
 	tpShutdown []tracing.TpShutdownFunc
 
-	dnsAnswersCalc dnsAnswersCalc
-	globalTotals   globalTotalCache
-}
-
-// dnsAnswersCalc picks the calculation and format of the DNS answers API.
-type dnsAnswersCalc string
-
-const (
-	calcCountry dnsAnswersCalc = "country" // by client country (the old format)
-	calcZone    dnsAnswersCalc = "zone"    // by answering zone
-)
-
-// parseDNSAnswersCalc parses the dns_answers_calc setting; unset means
-// "country".
-func parseDNSAnswersCalc(v string) (dnsAnswersCalc, error) {
-	switch dnsAnswersCalc(v) {
-	case "", calcCountry:
-		return calcCountry, nil
-	case calcZone:
-		return calcZone, nil
-	}
-	return "", fmt.Errorf("dns_answers_calc: unknown value %q, want \"country\" or \"zone\"", v)
+	globalTotals globalTotalCache
 }
 
 func NewServer(ctx context.Context, configFile string) (*Server, error) {
 	log := logger.Setup()
-
-	calc, err := parseDNSAnswersCalc(os.Getenv("dns_answers_calc"))
-	if err != nil {
-		return nil, err
-	}
-	log.Info("DNS answers calculation", "dns_answers_calc", calc)
 
 	ch, err := chdb.New(ctx, configFile)
 	if err != nil {
@@ -94,8 +67,6 @@ func NewServer(ctx context.Context, configFile string) (*Server, error) {
 		ctx:     ctx,
 		config:  conf,
 		metrics: metricsserver.New(),
-
-		dnsAnswersCalc: calc,
 	}
 
 	tpShutdown, err := tracing.InitTracer(ctx, &tracing.TracerConfig{
@@ -201,6 +172,7 @@ func (srv *Server) setupRoutes(e *echo.Echo) error {
 
 	e.GET("/api/usercc", srv.userCountryData)
 	e.GET("/api/server/dns/answers/:server", srv.dnsAnswers)
+	e.GET("/api/server/dns/answers/zone/:server", srv.dnsAnswersZone)
 	e.GET("/api/server/scores/:server/:mode", srv.history)
 	e.GET("/api/dns/counts", srv.dnsQueryCounts)
 	e.GET("/api/v2/test/grafana-table", srv.testGrafanaTable)

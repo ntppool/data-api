@@ -85,14 +85,18 @@ Returns aggregated DNS query counts from ClickHouse analytics.
 
 ### 3. Server DNS Answers
 
-**GET** `/api/server/dns/answers/{server}`
+**GET** `/api/server/dns/answers/{server}` (by client country)
 
-Returns DNS answer statistics for a specific NTP server. The data-api `dns_answers_calc` setting picks one of two formats: by client country (unset or `country`, the default) or by answering zone (`zone`). A client tells them apart by the top-level key: `Server` in the first, `Zones` in the second.
+**GET** `/api/server/dns/answers/zone/{server}` (by answering zone)
+
+Returns DNS answer statistics for a specific NTP server, in one of two formats picked by the path. A client can also tell them apart by the top-level key: `Server` in the first, `Zones` in the second.
+
+A request with a query string, or with the IP not written in its canonical form, is redirected (308) to the canonical URL on www.ntppool.org.
 
 #### Path Parameters
 - `server`: Server IP address (IPv4 or IPv6)
 
-#### Format by client country (default)
+#### Format by client country
 ```json
 {
   "Server": [
@@ -114,7 +118,7 @@ Returns DNS answer statistics for a specific NTP server. The data-api `dns_answe
   - `Netspeed`: Network speed score relative to zone capacity
 - `PointSymbol`: Symbol used for point calculations ("‱" = per 10,000)
 
-#### Format by answering zone (`dns_answers_calc=zone`)
+#### Format by answering zone
 ```json
 {
   "Global": { "Count": 123456, "Points": 1.23 },
