@@ -46,6 +46,7 @@ type Server struct {
 	tpShutdown []tracing.TpShutdownFunc
 
 	dnsAnswersCalc dnsAnswersCalc
+	globalTotals   globalTotalCache
 }
 
 // dnsAnswersCalc picks the calculation and format of the DNS answers API.

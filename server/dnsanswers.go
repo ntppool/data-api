@@ -53,7 +53,21 @@ func (srv *Server) dnsAnswers(c echo.Context) error {
 		return c.Redirect(http.StatusPermanentRedirect, "https://www.ntppool.org/api/data/server/dns/answers/"+ip.String())
 	}
 
-	queryGroup, ctx := errgroup.WithContext(ctx)
+	// The handlers below start from the request context, so their spans
+	// are children of this one.
+	c.SetRequest(c.Request().WithContext(ctx))
+
+	if srv.dnsAnswersCalc == calcZone {
+		return srv.dnsAnswersByZone(c, ip)
+	}
+	return srv.dnsAnswersByCountry(c, ip)
+}
+
+// dnsAnswersByCountry is the calculation and format by client country.
+func (srv *Server) dnsAnswersByCountry(c echo.Context, ip netip.Addr) error {
+	log := logger.Setup().With("server_param", c.Param("server"))
+
+	queryGroup, ctx := errgroup.WithContext(c.Request().Context())
 
 	var zoneStats []ntpdb.GetZoneStatsV2Row
 	var serverNetspeed int64
@@ -114,7 +128,7 @@ func (srv *Server) dnsAnswers(c echo.Context) error {
 		return err
 	})
 
-	err = queryGroup.Wait()
+	err := queryGroup.Wait()
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return c.String(http.StatusNotFound, "Not found")
