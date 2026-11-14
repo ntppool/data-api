@@ -76,6 +76,26 @@ func (d *ClickHouse) GlobalAnswerTotal(ctx context.Context, qtype string, start,
 	return total, nil
 }
 
+// ServerAnswerTotal returns the server's answers of the query type in
+// [start, end), from every zone.
+func (d *ClickHouse) ServerAnswerTotal(ctx context.Context, serverIP, qtype string, start, end time.Time) (uint64, error) {
+	ctx, span := tracing.Tracer().Start(ctx, "ServerAnswerTotal")
+	defer span.End()
+
+	var total uint64
+	err := d.Logs.QueryRow(clickhouse.Context(ctx,
+		clickhouse.WithSpan(span.SpanContext()),
+	), `
+	SELECT sum(queries) FROM dns.by_zone_server_ip_5m
+	WHERE ServerIP = ? AND Qtype = ? AND dt >= ? AND dt < ?`,
+		serverIP, qtype, start, end,
+	).Scan(&total)
+	if err != nil {
+		return 0, fmt.Errorf("server answer total: %w", err)
+	}
+	return total, nil
+}
+
 // ZoneNetspeedLog returns each zone's netspeed log rows in [start, end) plus
 // its last row before start, in ascending time order per zone. A zone with
 // no rows has no map entry.

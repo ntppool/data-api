@@ -46,33 +46,23 @@ type Server struct {
 }
 
 // dnsAnswersCalc picks the calculation and format of the DNS answers API.
-type dnsAnswersCalc int
+type dnsAnswersCalc string
 
 const (
-	calcCountry dnsAnswersCalc = iota // by client country (the old format)
-	calcZone                          // by answering zone
+	calcCountry dnsAnswersCalc = "country" // by client country (the old format)
+	calcZone    dnsAnswersCalc = "zone"    // by answering zone
 )
-
-func (c dnsAnswersCalc) String() string {
-	switch c {
-	case calcCountry:
-		return "country"
-	case calcZone:
-		return "zone"
-	}
-	return fmt.Sprintf("dnsAnswersCalc(%d)", int(c))
-}
 
 // parseDNSAnswersCalc parses the dns_answers_calc setting; unset means
 // "country".
 func parseDNSAnswersCalc(v string) (dnsAnswersCalc, error) {
-	switch v {
-	case "", "country":
+	switch dnsAnswersCalc(v) {
+	case "", calcCountry:
 		return calcCountry, nil
-	case "zone":
+	case calcZone:
 		return calcZone, nil
 	}
-	return 0, fmt.Errorf("dns_answers_calc: unknown value %q, want \"country\" or \"zone\"", v)
+	return "", fmt.Errorf("dns_answers_calc: unknown value %q, want \"country\" or \"zone\"", v)
 }
 
 func NewServer(ctx context.Context, configFile string) (*Server, error) {
@@ -82,7 +72,7 @@ func NewServer(ctx context.Context, configFile string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	log.Info("DNS answers calculation", "dns_answers_calc", calc.String())
+	log.Info("DNS answers calculation", "dns_answers_calc", calc)
 
 	ch, err := chdb.New(ctx, configFile)
 	if err != nil {
@@ -126,18 +116,20 @@ func (srv *Server) Run() error {
 	ctx, cancel := context.WithCancel(srv.ctx)
 	defer cancel()
 
-	g, _ := errgroup.WithContext(ctx)
+	// gctx is cancelled when any of the servers returns an error, so the
+	// others shut down too and Run returns it.
+	g, gctx := errgroup.WithContext(ctx)
 
 	g.Go(func() error {
 		version.RegisterMetric("dataapi", srv.metrics.Registry())
-		return srv.metrics.ListenAndServe(ctx, 9020)
+		return srv.metrics.ListenAndServe(gctx, 9020)
 	})
 
 	g.Go(func() error {
 		hclog := log.WithGroup("health")
 		hc := health.NewServer(healthHandler(srv, hclog))
 		hc.SetLogger(hclog)
-		return hc.Listen(ctx, 9019)
+		return hc.Listen(gctx, 9019)
 	})
 
 	ek, err := srv.newEkko()
@@ -146,7 +138,7 @@ func (srv *Server) Run() error {
 	}
 
 	g.Go(func() error {
-		return ek.Start(ctx)
+		return ek.Start(gctx)
 	})
 
 	return g.Wait()

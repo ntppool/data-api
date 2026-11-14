@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"time"
@@ -11,21 +13,18 @@ import (
 	"github.com/labstack/echo/v5"
 	"golang.org/x/sync/errgroup"
 
-	"go.ntppool.org/common/logger"
 	"go.ntppool.org/data-api/answershare"
 	"go.ntppool.org/data-api/ntpdb"
 )
 
 // dnsAnswersByZone is the calculation and format by answering zone, over a
 // fixed 72-hour window with the netspeed in effect in each 5-minute bucket.
-func (srv *Server) dnsAnswersByZone(c *echo.Context, ip netip.Addr) error {
-	ctx := c.Request().Context()
+func (srv *Server) dnsAnswersByZone(ctx context.Context, c *echo.Context, log *slog.Logger, ip netip.Addr) error {
 	serverIP := ip.String()
-	log := logger.Setup().With("server", serverIP)
 
-	qtype, ipVersion := "A", "v4"
+	qtype, ipVersion := answerQtype(ip), ntpdb.ServersIpVersionV4
 	if ip.Is6() {
-		qtype, ipVersion = "AAAA", "v6"
+		ipVersion = ntpdb.ServersIpVersionV6
 	}
 
 	start, end := answershare.Window(time.Now())
@@ -45,12 +44,34 @@ func (srv *Server) dnsAnswersByZone(c *echo.Context, ip netip.Addr) error {
 			return fmt.Errorf("GetServerZoneNames: %w", err)
 		}
 		in.Zones = zones
+		if len(zones) == 0 {
+			return nil
+		}
+
+		// The zone queries only need the zones, so they start here rather
+		// than wait for the other queries.
+		g.Go(func() error {
+			var err error
+			in.Buckets, err = srv.ch.ZoneAnswerBuckets(gctx, serverIP, qtype, zones, start, end)
+			return err
+		})
+		g.Go(func() error {
+			var err error
+			in.ZoneLog, err = srv.ch.ZoneNetspeedLog(gctx, string(ipVersion), zones, start, end)
+			return err
+		})
 		return nil
 	})
 
 	g.Go(func() error {
 		var err error
 		in.ServerLog, err = srv.ch.ServerNetspeedLog(gctx, serverIP, start, end)
+		return err
+	})
+
+	g.Go(func() error {
+		var err error
+		in.ServerTotal, err = srv.ch.ServerAnswerTotal(gctx, serverIP, qtype, start, end)
 		return err
 	})
 
@@ -68,31 +89,7 @@ func (srv *Server) dnsAnswersByZone(c *echo.Context, ip netip.Addr) error {
 		return c.String(http.StatusInternalServerError, "database error")
 	}
 
-	if len(in.Zones) > 0 {
-		g, gctx := errgroup.WithContext(ctx)
-
-		g.Go(func() error {
-			var err error
-			in.Buckets, err = srv.ch.ZoneAnswerBuckets(gctx, serverIP, qtype, in.Zones, start, end)
-			return err
-		})
-
-		g.Go(func() error {
-			var err error
-			in.ZoneLog, err = srv.ch.ZoneNetspeedLog(gctx, ipVersion, in.Zones, start, end)
-			return err
-		})
-
-		if err := g.Wait(); err != nil {
-			log.ErrorContext(ctx, "dns answers by zone", "err", err)
-			return c.String(http.StatusInternalServerError, "database error")
-		}
-	}
-
-	resp := answershare.Compute(in)
-	resp.PointSymbol = pointSymbol
-
 	c.Response().Header().Set("Cache-Control", "public,max-age=1800")
 
-	return c.JSONPretty(http.StatusOK, resp, "")
+	return c.JSONPretty(http.StatusOK, answershare.Compute(in), "")
 }

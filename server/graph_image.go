@@ -85,10 +85,18 @@ func (srv *Server) graphImage(c *echo.Context) error {
 	return c.Blob(http.StatusOK, contentType, data)
 }
 
+// screensnapTimeout limits the screensnap request, retries included, so the
+// handler can answer before ekko's 60-second WriteTimeout closes the
+// connection.
+const screensnapTimeout = 45 * time.Second
+
 func (srv *Server) fetchGraph(ctx context.Context, serverIP string) (string, []byte, error) {
 	log := logger.Setup()
 	ctx, span := tracing.Tracer().Start(ctx, "fetchGraph")
 	defer span.End()
+
+	ctx, cancel := context.WithTimeout(ctx, screensnapTimeout)
+	defer cancel()
 
 	// q := url.Values{}
 	// q.Set("graph_only", "1")

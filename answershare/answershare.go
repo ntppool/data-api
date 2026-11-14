@@ -10,7 +10,11 @@ import (
 )
 
 // pointBasis is the scale of Points and Netspeed: 10000 is all answers.
-const pointBasis = 10000
+// pointSymbol is the symbol for that scale (per ten thousand).
+const (
+	pointBasis  = 10000
+	pointSymbol = "‱"
+)
 
 // windowLength is the length of the window that Window returns.
 const windowLength = 72 * time.Hour
@@ -43,11 +47,13 @@ type Input struct {
 	Buckets     []Bucket                  // any order
 	ZoneLog     map[string][]ZoneNetspeed // ascending TS per zone
 	ServerLog   []ServerNetspeed          // ascending TS
+	ServerTotal uint64                    // the server's answers of the query type in the window, from every zone
 	GlobalTotal uint64                    // all answers of the query type in the window
 }
 
-// Global is the server's answers in its current zones as a share of all
-// answers of the query type.
+// Global is all the server's answers as a share of all answers of the
+// query type. It counts answers from every zone, including zones the server
+// is no longer in.
 type Global struct {
 	Count  uint64
 	Points float64
@@ -78,34 +84,23 @@ func Window(now time.Time) (start, end time.Time) {
 }
 
 // Compute returns the server's Points and expected share (Netspeed) per
-// zone. Zones without answers are left out; the rest are sorted by Count,
-// largest first. PointSymbol is left for the caller to set.
+// current zone, sorted by Count, largest first. A zone the server got no
+// answers from is included with Count and Points 0.
 func Compute(in Input) Response {
-	buckets := slices.Clone(in.Buckets)
-	slices.SortFunc(buckets, func(a, b Bucket) int {
-		if c := strings.Compare(a.Zone, b.Zone); c != 0 {
-			return c
-		}
-		return a.TS.Compare(b.TS)
-	})
 	byZone := map[string][]Bucket{}
-	for i := 0; i < len(buckets); {
-		j := i + 1
-		for j < len(buckets) && buckets[j].Zone == buckets[i].Zone {
-			j++
-		}
-		byZone[buckets[i].Zone] = buckets[i:j]
-		i = j
+	for _, b := range in.Buckets {
+		byZone[b.Zone] = append(byZone[b.Zone], b)
 	}
 
-	resp := Response{Zones: []Zone{}}
+	resp := Response{
+		Global:      Global{Count: in.ServerTotal},
+		Zones:       []Zone{},
+		PointSymbol: pointSymbol,
+	}
 	for _, name := range in.Zones {
-		z, ok := computeZone(name, byZone[name], in.ZoneLog[name], in.ServerLog)
-		if !ok {
-			continue
-		}
-		resp.Zones = append(resp.Zones, z)
-		resp.Global.Count += z.Count
+		buckets := byZone[name]
+		slices.SortFunc(buckets, func(a, b Bucket) int { return a.TS.Compare(b.TS) })
+		resp.Zones = append(resp.Zones, computeZone(name, buckets, in.ZoneLog[name], in.ServerLog))
 	}
 
 	slices.SortFunc(resp.Zones, func(a, b Zone) int {
@@ -123,8 +118,7 @@ func Compute(in Input) Response {
 }
 
 // computeZone works out one zone from its buckets in ascending TS order.
-// It returns false when the server had no answers from the zone.
-func computeZone(name string, buckets []Bucket, zoneLog []ZoneNetspeed, serverLog []ServerNetspeed) (Zone, bool) {
+func computeZone(name string, buckets []Bucket, zoneLog []ZoneNetspeed, serverLog []ServerNetspeed) Zone {
 	var (
 		count, total uint64
 
@@ -167,18 +161,13 @@ func computeZone(name string, buckets []Bucket, zoneLog []ZoneNetspeed, serverLo
 		netspeedTotal += float64(b.Total)
 	}
 
-	if count == 0 {
-		return Zone{}, false
-	}
-
-	z := Zone{
-		Zone:   name,
-		Count:  count,
-		Points: pointBasis * float64(count) / float64(total),
+	z := Zone{Zone: name, Count: count}
+	if total > 0 {
+		z.Points = pointBasis * float64(count) / float64(total)
 	}
 	if netspeedTotal > 0 {
 		ns := pointBasis * weighted / netspeedTotal
 		z.Netspeed = &ns
 	}
-	return z, true
+	return z
 }

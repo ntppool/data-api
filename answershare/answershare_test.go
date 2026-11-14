@@ -2,6 +2,7 @@ package answershare
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 )
@@ -166,16 +167,40 @@ func TestComputeZoneTotalZero(t *testing.T) {
 	inDelta(t, "Netspeed", 10000, netspeed(t, dk))
 }
 
-func TestComputeOmitsZonesWithoutAnswers(t *testing.T) {
+func TestComputeZonesWithoutAnswers(t *testing.T) {
 	in := steady()
 	in.Zones = []string{"de", "dk", "europe"}
 	in.Buckets = append(in.Buckets,
 		Bucket{TS: at(0), Zone: "europe", Count: 0, Total: 5000},
 	)
+	in.ZoneLog["europe"] = []ZoneNetspeed{{TS: t0.Add(-time.Hour), NetspeedActive: 200000}}
 
 	r := Compute(in)
-	if len(r.Zones) != 1 || r.Zones[0].Zone != "dk" {
-		t.Errorf("Zones: got %+v, want only dk", r.Zones)
+	var got []string
+	for _, z := range r.Zones {
+		got = append(got, z.Zone)
+	}
+	if want := []string{"dk", "de", "europe"}; !slices.Equal(got, want) {
+		t.Fatalf("Zones: got %v, want %v", got, want)
+	}
+
+	// Answers from the zone but none for the server: the expected share
+	// is still there to compare against.
+	europe := findZone(t, r, "europe")
+	if europe.Count != 0 {
+		t.Errorf("europe Count: got %d, want 0", europe.Count)
+	}
+	inDelta(t, "europe Points", 0, europe.Points)
+	inDelta(t, "europe Netspeed", 50, netspeed(t, europe))
+
+	// No answers from the zone at all in the window.
+	de := findZone(t, r, "de")
+	if de.Count != 0 {
+		t.Errorf("de Count: got %d, want 0", de.Count)
+	}
+	inDelta(t, "de Points", 0, de.Points)
+	if de.Netspeed != nil {
+		t.Errorf("de Netspeed: got %v, want nil", *de.Netspeed)
 	}
 }
 
@@ -195,13 +220,8 @@ func TestComputeSortsByCount(t *testing.T) {
 		got = append(got, z.Zone)
 	}
 	want := []string{"b", "c", "a"}
-	if len(got) != len(want) {
-		t.Fatalf("Zones: got %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("Zones: got %v, want %v", got, want)
-		}
+	if !slices.Equal(got, want) {
+		t.Errorf("Zones: got %v, want %v", got, want)
 	}
 }
 
@@ -212,23 +232,39 @@ func TestComputeGlobal(t *testing.T) {
 			{TS: at(0), Zone: "@", Count: 10, Total: 50000},
 			{TS: at(0), Zone: "dk", Count: 30, Total: 1000},
 		},
+		// More than the 40 from the current zones: answers from zones
+		// the server has left count too.
+		ServerTotal: 50,
 		GlobalTotal: 100000,
 	}
 
 	r := Compute(in)
-	if r.Global.Count != 40 {
-		t.Errorf("Global.Count: got %d, want 40", r.Global.Count)
+	if r.Global.Count != 50 {
+		t.Errorf("Global.Count: got %d, want 50", r.Global.Count)
 	}
-	inDelta(t, "Global.Points", 4, r.Global.Points)
+	inDelta(t, "Global.Points", 5, r.Global.Points)
 }
 
 func TestComputeEmpty(t *testing.T) {
-	r := Compute(Input{Zones: []string{"dk"}})
+	r := Compute(Input{})
 	if r.Zones == nil {
 		t.Error("Zones is nil, want empty slice")
 	}
 	if len(r.Zones) != 0 {
 		t.Errorf("Zones: got %+v, want none", r.Zones)
+	}
+	if r.Global != (Global{}) {
+		t.Errorf("Global: got %+v, want zero", r.Global)
+	}
+}
+
+func TestComputeNoAnswers(t *testing.T) {
+	r := Compute(Input{Zones: []string{"dk"}})
+	if len(r.Zones) != 1 {
+		t.Fatalf("Zones: got %+v, want dk only", r.Zones)
+	}
+	if want := (Zone{Zone: "dk"}); r.Zones[0] != want {
+		t.Errorf("dk: got %+v, want %+v", r.Zones[0], want)
 	}
 	if r.Global != (Global{}) {
 		t.Errorf("Global: got %+v, want zero", r.Global)

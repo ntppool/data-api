@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/netip"
 
@@ -53,21 +55,23 @@ func (srv *Server) dnsAnswers(c *echo.Context) error {
 		return c.Redirect(http.StatusPermanentRedirect, "https://www.ntppool.org/api/data/server/dns/answers/"+ip.String())
 	}
 
-	// The handlers below start from the request context, so their spans
-	// are children of this one.
-	c.SetRequest(c.Request().WithContext(ctx))
-
 	if srv.dnsAnswersCalc == calcZone {
-		return srv.dnsAnswersByZone(c, ip)
+		return srv.dnsAnswersByZone(ctx, c, log, ip)
 	}
-	return srv.dnsAnswersByCountry(c, ip)
+	return srv.dnsAnswersByCountry(ctx, c, log, ip)
+}
+
+// answerQtype is the DNS query type that answers with the server's address.
+func answerQtype(ip netip.Addr) string {
+	if ip.Is6() {
+		return "AAAA"
+	}
+	return "A"
 }
 
 // dnsAnswersByCountry is the calculation and format by client country.
-func (srv *Server) dnsAnswersByCountry(c *echo.Context, ip netip.Addr) error {
-	log := logger.Setup().With("server_param", c.Param("server"))
-
-	queryGroup, ctx := errgroup.WithContext(c.Request().Context())
+func (srv *Server) dnsAnswersByCountry(ctx context.Context, c *echo.Context, log *slog.Logger, ip netip.Addr) error {
+	queryGroup, ctx := errgroup.WithContext(ctx)
 
 	var zoneStats []ntpdb.GetZoneStatsV2Row
 	var serverNetspeed int64
@@ -115,13 +119,7 @@ func (srv *Server) dnsAnswersByCountry(c *echo.Context, ip netip.Addr) error {
 
 	queryGroup.Go(func() error {
 		var err error
-
-		qtype := "A"
-		if ip.Is6() {
-			qtype = "AAAA"
-		}
-
-		totalData, err = srv.ch.AnswerTotals(ctx, qtype, days)
+		totalData, err = srv.ch.AnswerTotals(ctx, answerQtype(ip), days)
 		if err != nil {
 			log.Error("AnswerTotals", "err", err)
 		}
