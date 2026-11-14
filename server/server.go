@@ -44,10 +44,48 @@ type Server struct {
 
 	metrics    *metricsserver.Metrics
 	tpShutdown []tracing.TpShutdownFunc
+
+	dnsAnswersCalc dnsAnswersCalc
+}
+
+// dnsAnswersCalc picks the calculation and format of the DNS answers API.
+type dnsAnswersCalc int
+
+const (
+	calcCountry dnsAnswersCalc = iota // by client country (the old format)
+	calcZone                          // by answering zone
+)
+
+func (c dnsAnswersCalc) String() string {
+	switch c {
+	case calcCountry:
+		return "country"
+	case calcZone:
+		return "zone"
+	}
+	return fmt.Sprintf("dnsAnswersCalc(%d)", int(c))
+}
+
+// parseDNSAnswersCalc parses the dns_answers_calc setting; unset means
+// "country".
+func parseDNSAnswersCalc(v string) (dnsAnswersCalc, error) {
+	switch v {
+	case "", "country":
+		return calcCountry, nil
+	case "zone":
+		return calcZone, nil
+	}
+	return 0, fmt.Errorf("dns_answers_calc: unknown value %q, want \"country\" or \"zone\"", v)
 }
 
 func NewServer(ctx context.Context, configFile string) (*Server, error) {
 	log := logger.Setup()
+
+	calc, err := parseDNSAnswersCalc(os.Getenv("dns_answers_calc"))
+	if err != nil {
+		return nil, err
+	}
+	log.Info("DNS answers calculation", "dns_answers_calc", calc.String())
 
 	ch, err := chdb.New(ctx, configFile)
 	if err != nil {
@@ -69,6 +107,8 @@ func NewServer(ctx context.Context, configFile string) (*Server, error) {
 		ctx:     ctx,
 		config:  conf,
 		metrics: metricsserver.New(),
+
+		dnsAnswersCalc: calc,
 	}
 
 	tpShutdown, err := tracing.InitTracer(ctx, &tracing.TracerConfig{
