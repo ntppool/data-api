@@ -146,7 +146,7 @@ func (srv *Server) newEkko() (*ekko.Ekko, error) {
 	return ekko.New("dataapi", opts...)
 }
 
-// setupRoutes adds CORS, the /api/data/ rewrite and the API routes to the
+// setupRoutes adds CORS, the /api/data/ prefix handling and the API routes to the
 // Echo instance ekko has set up.
 func (srv *Server) setupRoutes(e *echo.Echo) error {
 	log := logger.Setup()
@@ -157,9 +157,7 @@ func (srv *Server) setupRoutes(e *echo.Echo) error {
 		AllowHeaders:          []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept},
 	}))
 
-	e.Pre(middleware.Rewrite(map[string]string{
-		"/api/data/*": "/api/$1",
-	}))
+	e.Pre(stripAPIDataPrefix)
 
 	e.GET("/hello", func(c *echo.Context) error {
 		ctx := c.Request().Context()

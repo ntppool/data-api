@@ -39,7 +39,7 @@ sqlc and gowrap are `tool` entries in `go.mod` (run as `go tool sqlc`, `go tool 
 
 ### HTTP server (`server/`)
 - The API server is built with `go.ntppool.org/common/ekko` (`newEkko` in `server/server.go`), which adds the otel, access log, Prometheus, recover, gzip and security header middleware. The ekko name `dataapi` is the Prometheus subsystem (`dataapi_requests_total`, `dataapi_request_duration_seconds`; the Grafana dashboards and alerts in flux-ntp and flux query these) and the `Server:` header prefix.
-- Routes and the CORS and `/api/data/*` rewrite middleware are registered in `setupRoutes` (`server/server.go`); each handler lives in its own file (`zones.go`, `dnsanswers.go`, `history.go`, `grafana.go`, `graph_image.go`).
+- Routes, the CORS middleware and the `/api/data/` prefix handling (`server/apidata.go`) are registered in `setupRoutes` (`server/server.go`); each handler lives in its own file (`zones.go`, `dnsanswers.go`, `history.go`, `grafana.go`, `graph_image.go`).
 - Ports: 8030 API, 9019 health checks (pings PostgreSQL and both ClickHouse connections, `healthcheck.go`), 9020 Prometheus metrics.
 - Logging, tracing, metrics, health, XFF (Fastly) and version handling come from `go.ntppool.org/common`.
 - CLI entry point is cobra: `main.go` → `cmd/root.go` → `cmd/servercmd.go`.
