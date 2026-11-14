@@ -304,6 +304,35 @@ func (q *Queries) GetServerScoresByMonitorIDs(ctx context.Context, arg GetServer
 	return items, nil
 }
 
+const getServerZoneNames = `-- name: GetServerZoneNames :many
+SELECT z.name
+FROM zones z
+  INNER JOIN server_zones sz ON (sz.zone_id = z.id)
+  INNER JOIN servers s ON (s.id = sz.server_id)
+WHERE s.ip = $1
+ORDER BY z.name
+`
+
+func (q *Queries) GetServerZoneNames(ctx context.Context, ip string) ([]string, error) {
+	rows, err := q.db.Query(ctx, getServerZoneNames, ip)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getZoneByName = `-- name: GetZoneByName :one
 select id, name, description, parent_id, dns from zones
 where

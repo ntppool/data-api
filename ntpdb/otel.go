@@ -272,6 +272,30 @@ func (_d QuerierTxWithTracing) GetServerScoresByMonitorIDs(ctx context.Context, 
 	return _d.QuerierTx.GetServerScoresByMonitorIDs(ctx, arg)
 }
 
+// GetServerZoneNames implements QuerierTx
+func (_d QuerierTxWithTracing) GetServerZoneNames(ctx context.Context, ip string) (sa1 []string, err error) {
+	ctx, _span := otel.Tracer(_d._instance).Start(ctx, "QuerierTx.GetServerZoneNames")
+	defer func() {
+		if _d._spanDecorator != nil {
+			_d._spanDecorator(_span, map[string]interface{}{
+				"ctx": ctx,
+				"ip":  ip}, map[string]interface{}{
+				"sa1": sa1,
+				"err": err})
+		} else if err != nil {
+			_span.RecordError(err)
+			_span.SetStatus(_codes.Error, err.Error())
+			_span.SetAttributes(
+				attribute.String("event", "error"),
+				attribute.String("message", err.Error()),
+			)
+		}
+
+		_span.End()
+	}()
+	return _d.QuerierTx.GetServerZoneNames(ctx, ip)
+}
+
 // GetZoneByName implements QuerierTx
 func (_d QuerierTxWithTracing) GetZoneByName(ctx context.Context, name string) (z1 Zone, err error) {
 	ctx, _span := otel.Tracer(_d._instance).Start(ctx, "QuerierTx.GetZoneByName")

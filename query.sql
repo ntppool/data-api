@@ -89,3 +89,11 @@ where
 select * from zone_server_counts
   where zone_id = $1
   order by date;
+
+-- name: GetServerZoneNames :many
+SELECT z.name
+FROM zones z
+  INNER JOIN server_zones sz ON (sz.zone_id = z.id)
+  INNER JOIN servers s ON (s.id = sz.server_id)
+WHERE s.ip = $1
+ORDER BY z.name;
