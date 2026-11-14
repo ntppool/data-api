@@ -87,12 +87,12 @@ Returns aggregated DNS query counts from ClickHouse analytics.
 
 **GET** `/api/server/dns/answers/{server}`
 
-Returns DNS answer statistics for a specific NTP server, including geographic distribution and scoring metrics.
+Returns DNS answer statistics for a specific NTP server. The data-api `dns_answers_calc` setting picks one of two formats: by client country (unset or `country`, the default) or by answering zone (`zone`). A client tells them apart by the top-level key: `Server` in the first, `Zones` in the second.
 
 #### Path Parameters
 - `server`: Server IP address (IPv4 or IPv6)
 
-#### Response Format
+#### Format by client country (default)
 ```json
 {
   "Server": [
@@ -107,12 +107,34 @@ Returns DNS answer statistics for a specific NTP server, including geographic di
 }
 ```
 
-#### Response Fields
 - `Server`: Array of country-specific statistics
   - `CC`: Country code where DNS queries originated
   - `Count`: Number of DNS answers served
   - `Points`: Calculated scoring points (basis: 10,000)
   - `Netspeed`: Network speed score relative to zone capacity
+- `PointSymbol`: Symbol used for point calculations ("‱" = per 10,000)
+
+#### Format by answering zone (`dns_answers_calc=zone`)
+```json
+{
+  "Global": { "Count": 123456, "Points": 1.23 },
+  "Zones": [
+    { "Zone": "dk", "Count": 98765, "Points": 45.6, "Netspeed": 44.1 }
+  ],
+  "PointSymbol": "‱"
+}
+```
+
+The numbers cover a fixed 72-hour window ending at the last 5-minute boundary (UTC). Answers are counted for the query type that matches the server's IP version (`A` for IPv4, `AAAA` for IPv6).
+
+- `Global`
+  - `Count`: The server's answers in its current zones
+  - `Points`: `Count` as a share of all answers of the query type (basis: 10,000)
+- `Zones`: One entry per current zone the server got answers from, sorted by `Count`, largest first. Empty (`[]`) for a server in no zone or with no answers.
+  - `Zone`: Zone name; `@` is the global zone
+  - `Count`: The server's answers from the zone
+  - `Points`: `Count` as a share of all answers from the zone (basis: 10,000)
+  - `Netspeed`: The share the server's netspeed history leads us to expect, using the server's and the zone's netspeed in each 5-minute bucket (basis: 10,000). Left out when the zone has no netspeed history in the window.
 - `PointSymbol`: Symbol used for point calculations ("‱" = per 10,000)
 
 #### Error Responses
