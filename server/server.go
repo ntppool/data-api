@@ -7,20 +7,16 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/labstack/echo-contrib/v5/echoprometheus"
-	echootel "github.com/labstack/echo-otel/v5"
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
-	slogecho "github.com/samber/slog-echo/v2"
 
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
-
+	"go.ntppool.org/common/ekko"
 	"go.ntppool.org/common/health"
 	"go.ntppool.org/common/logger"
 	"go.ntppool.org/common/metricsserver"
@@ -127,8 +123,6 @@ func NewServer(ctx context.Context, configFile string) (*Server, error) {
 func (srv *Server) Run() error {
 	log := logger.Setup()
 
-	ntpconf := config.New()
-
 	ctx, cancel := context.WithCancel(srv.ctx)
 	defer cancel()
 
@@ -146,69 +140,54 @@ func (srv *Server) Run() error {
 		return hc.Listen(ctx, 9019)
 	})
 
-	e := echo.New()
-	e.Logger = log
+	ek, err := srv.newEkko()
+	if err != nil {
+		return err
+	}
 
-	trustOptions := []echo.TrustOption{
-		echo.TrustLoopback(true),
-		echo.TrustLinkLocal(false),
-		echo.TrustPrivateNet(true),
+	g.Go(func() error {
+		return ek.Start(ctx)
+	})
+
+	return g.Wait()
+}
+
+// newEkko configures the API server on port 8030. "dataapi" is the
+// Prometheus subsystem (dataapi_requests_total etc.) and the Server header
+// name.
+func (srv *Server) newEkko() (*ekko.Ekko, error) {
+	log := logger.Setup()
+
+	opts := []ekko.Option{
+		ekko.WithPort(8030),
+		ekko.WithPrometheus(srv.metrics.Registry()),
+		ekko.WithGzipConfig(middleware.GzipConfig{
+			// graph images are already compressed
+			Skipper: func(c *echo.Context) bool {
+				return strings.HasPrefix(c.Request().URL.Path, "/graph/")
+			},
+		}),
+		ekko.WithEchoSetup(srv.setupRoutes),
 	}
 
 	if fileName := os.Getenv("FASTLY_IPS"); len(fileName) > 0 {
 		xff, err := fastlyxff.New(fileName)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		trustOptions = append(trustOptions, xffecho.TrustOptions(xff)...)
+		opts = append(opts, ekko.WithTrustOptions(xffecho.TrustOptions(xff)...))
 	} else {
 		log.Warn("Fastly IPs not configured (FASTLY_IPS)")
 	}
 
-	e.IPExtractor = echo.ExtractIPFromXFFHeader(trustOptions...)
+	return ekko.New("dataapi", opts...)
+}
 
-	e.Use(echoprometheus.NewMiddlewareWithConfig(echoprometheus.MiddlewareConfig{
-		Registerer: srv.metrics.Registry(),
-	}))
-
-	otelmw, err := echootel.Config{
-		SpanStartAttributes: func(c *echo.Context, _ *echootel.Values, attrs []attribute.KeyValue) []attribute.KeyValue {
-			if q := c.QueryString(); len(q) > 0 {
-				attrs = append(attrs, attribute.String("url.query", q))
-			}
-			return attrs
-		},
-	}.ToMiddleware()
-	if err != nil {
-		return fmt.Errorf("otel middleware: %w", err)
-	}
-	e.Use(otelmw)
-
-	logConfig := slogecho.DefaultConfig()
-	logConfig.WithTraceID = false // done by logger already
-	// logConfig.WithRequestHeader = true
-
-	e.Use(slogecho.NewWithConfig(log, logConfig))
-
-	e.Use(
-		func(next echo.HandlerFunc) echo.HandlerFunc {
-			return func(c *echo.Context) error {
-				span := trace.SpanFromContext(c.Request().Context())
-				c.Response().Header().Set("Traceparent", span.SpanContext().TraceID().String())
-
-				return next(c)
-			}
-		},
-	)
-
-	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-		vinfo := version.VersionInfo()
-		v := "data-api/" + vinfo.Version + "+" + vinfo.GitRevShort
-		return func(c *echo.Context) error {
-			c.Response().Header().Set(echo.HeaderServer, v)
-			return next(c)
-		}
-	})
+// setupRoutes adds CORS, the /api/data/ rewrite and the API routes to the
+// Echo instance ekko has set up.
+func (srv *Server) setupRoutes(e *echo.Echo) error {
+	log := logger.Setup()
+	ntpconf := config.New()
 
 	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
 		UnsafeAllowOriginFunc: corsAllowOrigin(corsOrigins),
@@ -218,21 +197,6 @@ func (srv *Server) Run() error {
 	e.Pre(middleware.Rewrite(map[string]string{
 		"/api/data/*": "/api/$1",
 	}))
-
-	// Log the stack of recovered panics and strip it from the error
-	// passed back up to the access log and otel middleware.
-	e.Use(func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c *echo.Context) error {
-			err := next(c)
-			var pse *middleware.PanicStackError
-			if errors.As(err, &pse) {
-				log.ErrorContext(c.Request().Context(), "panic recovered", "panic", pse.Err.Error(), "stack", string(pse.Stack))
-				return &middleware.PanicStackError{Err: pse.Err}
-			}
-			return err
-		}
-	})
-	e.Use(middleware.RecoverWithConfig(middleware.RecoverConfig{DisableStackAll: true}))
 
 	e.GET("/hello", func(c *echo.Context) error {
 		ctx := c.Request().Context()
@@ -269,22 +233,7 @@ func (srv *Server) Run() error {
 
 	e.GET("/api/zone/counts/:zone_name", srv.zoneCounts)
 
-	g.Go(func() error {
-		var shutdownErr error
-		sc := echo.StartConfig{
-			Address:         ":8030",
-			GracefulTimeout: 5 * time.Second,
-			OnShutdownError: func(err error) {
-				shutdownErr = err
-			},
-		}
-		if err := sc.Start(ctx, e); err != nil {
-			return err
-		}
-		return shutdownErr
-	})
-
-	return g.Wait()
+	return nil
 }
 
 func (srv *Server) Shutdown(ctx context.Context) error {

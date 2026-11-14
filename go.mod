@@ -2,7 +2,6 @@ module go.ntppool.org/data-api
 
 go 1.27.3
 
-
 tool (
 	github.com/hexdigest/gowrap/cmd/gowrap
 	github.com/sqlc-dev/sqlc/cmd/sqlc
@@ -14,10 +13,7 @@ require (
 	github.com/ClickHouse/clickhouse-go/v2 v2.51.0
 	github.com/hashicorp/go-retryablehttp v0.7.8
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/labstack/echo-contrib/v5 v5.0.1
-	github.com/labstack/echo-otel/v5 v5.0.0
 	github.com/labstack/echo/v5 v5.4.5
-	github.com/samber/slog-echo/v2 v2.2.0
 	github.com/spf13/cobra v1.10.2
 	go.ntppool.org/common v0.11.0
 	go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace v0.72.0
@@ -62,6 +58,8 @@ require (
 	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/klauspost/compress v1.20.4 // indirect
+	github.com/labstack/echo-contrib/v5 v5.0.1 // indirect
+	github.com/labstack/echo-otel/v5 v5.0.0 // indirect
 	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mitchellh/copystructure v1.2.0 // indirect
@@ -87,6 +85,7 @@ require (
 	github.com/riza-io/grpc-go v0.2.0 // indirect
 	github.com/samber/lo v1.53.0 // indirect
 	github.com/samber/slog-common v0.22.0 // indirect
+	github.com/samber/slog-echo/v2 v2.2.0 // indirect
 	github.com/samber/slog-multi v1.9.0 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/shopspring/decimal v1.6.0 // indirect
