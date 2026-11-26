@@ -16,6 +16,10 @@ var corsOrigins = []string{
 	"https://*.askdev.grundclock.com",
 }
 
+// corsMaxAge is how long, in seconds, browsers may cache a preflight
+// response.
+const corsMaxAge = 7200
+
 // corsAllowOrigin returns an UnsafeAllowOriginFunc for the CORS
 // middleware that allows the given origins (see corsOrigins).
 func corsAllowOrigin(allowed []string) func(c *echo.Context, origin string) (string, bool, error) {

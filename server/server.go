@@ -28,6 +28,7 @@ import (
 	"go.ntppool.org/common/config"
 
 	chdb "go.ntppool.org/data-api/chdb"
+	"go.ntppool.org/data-api/dataauth"
 	"go.ntppool.org/data-api/ntpdb"
 )
 
@@ -42,6 +43,12 @@ type Server struct {
 	tpShutdown []tracing.TpShutdownFunc
 
 	globalTotals globalTotalCache
+
+	// dataAuth is nil when the protected routes are off (no
+	// DATA_API_TOKEN_* settings).
+	dataAuth        *dataauth.Verifier
+	vendorDNSReader vendorDNSReader
+	nowFunc         func() time.Time // nil: time.Now
 }
 
 func NewServer(ctx context.Context, configFile string) (*Server, error) {
@@ -61,12 +68,22 @@ func NewServer(ctx context.Context, configFile string) (*Server, error) {
 		log.Error("invalid ntppool config")
 	}
 
+	dataAuth, err := newDataTokenVerifier(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("data token verifier: %w", err)
+	}
+	if dataAuth == nil {
+		log.Info("vendor DNS routes off: no data token settings")
+	}
+
 	srv := &Server{
-		ch:      ch,
-		db:      db,
-		ctx:     ctx,
-		config:  conf,
-		metrics: metricsserver.New(),
+		ch:              ch,
+		db:              db,
+		ctx:             ctx,
+		config:          conf,
+		metrics:         metricsserver.New(),
+		dataAuth:        dataAuth,
+		vendorDNSReader: ch,
 	}
 
 	tpShutdown, err := tracing.InitTracer(ctx, &tracing.TracerConfig{
@@ -154,7 +171,11 @@ func (srv *Server) setupRoutes(e *echo.Echo) error {
 
 	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
 		UnsafeAllowOriginFunc: corsAllowOrigin(corsOrigins),
-		AllowHeaders:          []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept},
+		AllowHeaders: []string{
+			echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept,
+			echo.HeaderAuthorization,
+		},
+		MaxAge: corsMaxAge,
 	}))
 
 	e.Pre(stripAPIDataPrefix)
@@ -194,6 +215,13 @@ func (srv *Server) setupRoutes(e *echo.Echo) error {
 	e.GET("/graph/:server/:type", srv.graphImage)
 
 	e.GET("/api/zone/counts/:zone_name", srv.zoneCounts)
+
+	// Vendor DNS data needs a data token. The routes exist only when the
+	// verifier is configured, which only the production deployment does.
+	if srv.dataAuth != nil {
+		e.GET("/api/vendor/dns/queries/:zone", srv.vendorDNS, srv.requireDataToken)
+		e.GET("/api/vendor/dns/summary/:zone", srv.vendorDNSSummary, srv.requireDataToken)
+	}
 
 	return nil
 }

@@ -1,0 +1,111 @@
+#!/bin/bash
+# Run the ClickHouse tests (build tag "clickhouse") against the two-node
+# local cluster in ../ch-schema/localcluster, with the vendor DNS fixture
+# rows loaded. Arguments go to "go test"; without arguments it runs
+#
+#   ./scripts/test-clickhouse ./chdb -run 'TestVendorDNSClickHouse'
+#
+# The cluster keeps running afterwards. ../ch-schema/localcluster/down.sh
+# stops it and removes its volumes. Each run empties the vendor 5m/1h
+# tables before inserting the fixture rows.
+set -euo pipefail
+
+if [ $# -eq 0 ]; then
+	set -- ./chdb -run 'TestVendorDNSClickHouse'
+fi
+
+cd "$(dirname "$0")/.."
+schema=$(cd ../ch-schema && pwd)
+
+data_dsn=clickhouse://default@127.0.0.1:19000/
+ingress_dsn=clickhouse://default@127.0.0.1:19001/
+
+"$schema/localcluster/up.sh"
+
+bindir=$(mktemp -d)
+trap 'rm -rf "$bindir"' EXIT
+(cd "$schema" && go build -o "$bindir/ch-migrate" .)
+migrate() {
+	"$bindir/ch-migrate" --dsn "$1" migrate "${@:2}"
+}
+
+# migrate up stops at the first migration the node lacks a database for,
+# so alternate between the nodes until nothing is pending.
+pending=
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	migrate "$data_dsn" up
+	migrate "$ingress_dsn" up
+	pending=$(migrate "$data_dsn" status | awk '$2 == "pending"' | wc -l | tr -d ' ')
+	if [ "$pending" = 0 ]; then
+		break
+	fi
+done
+if [ "$pending" != 0 ]; then
+	echo "migrations still pending after 10 rounds" >&2
+	migrate "$data_dsn" status >&2
+	exit 1
+fi
+
+# stdin is /dev/null: clickhouse-client reads INSERT data from stdin when
+# the query doesn't hold all of it, and would otherwise wait forever.
+ch() {
+	(cd "$schema/localcluster" && docker compose exec -T data clickhouse-client "$@" </dev/null)
+}
+
+ch --query "TRUNCATE TABLE dns_data.by_vendor_5m_shard"
+ch --query "TRUNCATE TABLE dns_data.by_vendor_1h_shard"
+
+# The fixture times are relative to the start of the current hour
+# (anchor), which the tests read from DATA_API_CLICKHOUSE_TEST_ANCHOR. Keep
+# the rows here and the expectations in chdb/vendor_dns_clickhouse_test.go
+# in step.
+#
+#   alpha, 5m:  two parts for one window 2 days back (100 + 50 queries),
+#               one window 3 days back, one 30 days back (the grant's
+#               since in the tests is 10 days back), and the most recent
+#               complete window with peak_qps = 0 (not refreshed yet).
+#               A window at the anchor, which [from, anchor) leaves out.
+#   alpha, 1h:  5, 20, 200 and 1000 days back, and 1200 days back (outside
+#               every period); the highest peak is the 200-day row.
+#               Two parts for the 5-day row. The last complete hour with
+#               peak_qps = 0. One row exactly 7 days back, the first hour
+#               of the 7d period, and one at the anchor (the current hour,
+#               outside every period).
+#   bravo:      one 5m and one 1h row.
+#   delta:      lowercase only, one 5m and one 1h row.
+#   zulu:       no rows.
+# values() evaluates the row expressions on the server.
+insert() {
+	ch --distributed_foreground_insert=1 --query "
+	INSERT INTO dns.$1 (window, Vendor, queries, peak_qps, p95_qps)
+	SELECT * FROM values('window DateTime(''UTC''), Vendor String, queries UInt64, peak_qps UInt64, p95_qps UInt64', $2)"
+}
+anchor=$(($(date -u +%s) / 3600 * 3600))
+h="toDateTime($anchor, 'UTC')"
+insert by_vendor_5m "
+	($h - INTERVAL 2 DAY, 'alpha', 100, 5, 3),
+	($h - INTERVAL 3 DAY, 'alpha', 300, 7, 4),
+	($h - INTERVAL 30 DAY, 'alpha', 400, 8, 6),
+	($h - INTERVAL 1 HOUR, 'alpha', 60, 0, 0),
+	($h, 'alpha', 5555, 99, 99),
+	($h - INTERVAL 2 DAY, 'bravo', 900, 9, 8),
+	($h - INTERVAL 2 DAY, 'delta', 70, 2, 1)"
+insert by_vendor_5m "
+	($h - INTERVAL 2 DAY, 'alpha', 50, 6, 2)"
+insert by_vendor_1h "
+	($h - INTERVAL 1 HOUR, 'alpha', 100, 0, 0),
+	($h, 'alpha', 77777, 999, 999),
+	($h - INTERVAL 7 DAY, 'alpha', 7, 1, 1),
+	($h - INTERVAL 5 DAY, 'alpha', 3600, 10, 7),
+	($h - INTERVAL 20 DAY, 'alpha', 7200, 20, 15),
+	($h - INTERVAL 200 DAY, 'alpha', 36000, 50, 30),
+	($h - INTERVAL 1000 DAY, 'alpha', 72000, 40, 35),
+	($h - INTERVAL 1200 DAY, 'alpha', 99999, 99, 99),
+	($h - INTERVAL 2 DAY, 'bravo', 1800, 3, 2),
+	($h - INTERVAL 2 DAY, 'delta', 360, 1, 1)"
+insert by_vendor_1h "
+	($h - INTERVAL 5 DAY, 'alpha', 1800, 12, 5)"
+
+export DATA_API_CLICKHOUSE_TEST_DSN="${data_dsn}dns"
+export DATA_API_CLICKHOUSE_TEST_ANCHOR=$anchor
+go test -tags clickhouse "$@"

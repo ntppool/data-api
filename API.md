@@ -461,6 +461,84 @@ To migrate from legacy API to v2:
 
 ---
 
+### 8. Vendor Zone DNS Queries (token required)
+
+- **GET** `/api/vendor/dns/queries/{zone}`: queries per 5-minute or 1-hour window
+- **GET** `/api/vendor/dns/summary/{zone}`: totals and peaks for the last 7, 30, 365 and 1095 days
+
+Through the website: `https://www.ntppool.org/api/data/vendor/dns/...`.
+
+These routes exist only when `DATA_API_TOKEN_ISSUER` and `DATA_API_TOKEN_JWKS_URL` are both set (the production deployment); otherwise they are a 404. Setting only one, or a value that isn't an https URL, stops the server at startup.
+
+#### Authentication
+Send a data token from ntp/api: `Authorization: Bearer <JWT>`. The token is an RFC 9068 access token (`typ: at+jwt` or `application/at+jwt`) from the configured issuer, signed with ES384 or RS256, with a `kid` header. It needs `aud` `data-api`, scope `data:read`, and `sub`, `client_id`, `jti`, `iat` and `exp`. There is no clock leeway: `exp` must be in the future and after `iat`, and `iat` may be at most 15 seconds in the future.
+
+Keys come from the JWKS URL, refetched every 5 minutes and when a token names an unknown `kid` (at most every 10 seconds). A key in the set that can't verify tokens (for example a symmetric key) is skipped.
+
+A caller may read a zone when the token has the `vendor_admin` role, or a `vendor_zone` grant for the zone's FQDN. A grant holder gets no data from before the grant's `since`; `vendor_admin` reads are not limited.
+
+#### Path Parameters
+- `zone`: a bare label (`examplecorp`, meaning `examplecorp.pool.ntp.org`) or an FQDN (`examplecorp.pool.ntp.org`). ASCII case and one trailing dot are ignored. The label is 3–63 characters of `a-z`, `0-9` and `-`. Numbered names (`2.examplecorp.pool.ntp.org`) are a 400; their queries are counted in the bare name's series.
+
+#### Query Parameters (series only)
+- `from`, `to`: Unix seconds or relative time (`-7d`, `-24h`), as for the v2 score history. Relative times count from now, not from `to`; a value without a sign (`1h`) is in the future. Defaults: `to` = now, `from` = `to` − 24h. `from` must be before `to` and before now, and not before 2000-01-01.
+- `step`: `5m` (range up to 7 days) or `1h` (up to 366 days). Default `5m` for ranges up to 48 hours, else `1h`.
+
+`from` is rounded down and `to` up to the step; a `to` in the future is clamped to now. Windows are `[from, to)`.
+
+#### Series Response
+```json
+{
+  "zone": "examplecorp.pool.ntp.org",
+  "step": "5m",
+  "from": "2026-11-23T00:00:00Z",
+  "to": "2026-11-24T00:00:00Z",
+  "points": [
+    {"ts": "2026-11-23T00:00:00Z", "queries": 123456, "peak_qps": 980, "p95_qps": 702},
+    {"ts": "2026-11-23T23:55:00Z", "queries": 40211, "peak_qps": null, "p95_qps": null}
+  ]
+}
+```
+- `from` is the effective start, after the `since` limit. `ts` is the window start.
+- Windows without queries are left out; an unknown zone and a zone without traffic both give `"points": []`.
+- `peak_qps` (highest queries in one second) and `p95_qps` are filled by an hourly refresh; until then they are `null`.
+
+#### Summary Response
+```json
+{
+  "zone": "examplecorp.pool.ntp.org",
+  "to": "2026-11-26T08:00:00Z",
+  "periods": [
+    {"period": "7d", "from": "2026-11-19T08:00:00Z", "queries": 10450000,
+     "avg_qps": 17.278439153439153, "peak_qps": 980, "peak_at": "2026-11-20T14:00:00Z",
+     "max_p95_qps": 702}
+  ]
+}
+```
+- `to` is the start of the current hour. Periods: `7d`, `30d`, `365d`, `1095d`.
+- `avg_qps` is `queries` divided by the seconds in `[from, to)`, not rounded: one query in 1095 days is `1.0569930661254863e-8`. `peak_at` is the start of the hour with the highest peak; `max_p95_qps` is the highest hourly 95th percentile.
+- `peak_qps`, `peak_at` and `max_p95_qps` are `null` when no hour in the period has a peak yet.
+- For a grant holder, a period's `from` is no earlier than `since` (rounded up to the hour). A period that then starts at or after `to` has `queries: 0` and `avg_qps: null`.
+
+#### Error Responses
+Checked in this order:
+- `401 Unauthorized`: missing, invalid or expired token; `WWW-Authenticate: Bearer error="invalid_token"`
+- `503 Service Unavailable`: the server hasn't loaded the signing keys yet
+- `400 Bad Request`: invalid `zone`, `from`, `to`, `step` or range
+- `403 Forbidden`: the token doesn't cover the zone; `WWW-Authenticate: Bearer error="insufficient_scope"`
+- `404 Not Found`: no DNS data for the zone's root (only `pool.ntp.org` has data)
+- `500 Internal Server Error`: `{"message": "internal error"}`
+
+Error bodies are `{"message": "..."}`.
+
+#### Cache Control
+- `Cache-Control: private, no-store` on every response, errors included.
+
+#### CORS
+`Authorization` is an allowed request header for the CORS origins, and preflight responses can be cached for 7,200 seconds (`Access-Control-Max-Age`).
+
+---
+
 ## Health Check Endpoints
 
 ### Health Check
@@ -488,6 +566,8 @@ Prometheus metrics endpoint for monitoring and observability.
 - `200 OK`: Successful request
 - `308 Permanent Redirect`: URL canonicalization
 - `400 Bad Request`: Invalid request parameters
+- `401 Unauthorized`: Missing or invalid token (vendor DNS endpoints)
+- `403 Forbidden`: Token doesn't cover the resource (vendor DNS endpoints)
 - `404 Not Found`: Resource not found
 - `500 Internal Server Error`: Server-side error
 - `503 Service Unavailable`: Service temporarily unavailable
