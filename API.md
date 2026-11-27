@@ -214,6 +214,9 @@ Redirects to canonical IP format with `308 Permanent Redirect` if:
 - `ts`, `score`, `status`: the monitor's current values for the server, not
   values for the requested window. All three are `null` when the monitor no
   longer has an assignment for the server.
+- `status` is one of `active`, `testing`, `candidate`, `reserve` or
+  `paused` (when not `null`). `reserve` is a monitor that isn't currently a
+  candidate for the server and gets no work from it.
 - `avg_rtt`: average RTT in milliseconds over the returned `history`; omitted
   when there is no RTT data for the monitor.
 
