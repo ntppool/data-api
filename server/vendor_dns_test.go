@@ -41,7 +41,9 @@ type fakeVendorDNS struct {
 	points  []chdb.VendorDNSPoint
 	queries uint64 // per summary period
 	noPeak  bool   // summary periods without a peak
-	err     error
+	// firstQuery is the summary's first hour with queries.
+	firstQuery *time.Time
+	err        error
 }
 
 func (f *fakeVendorDNS) VendorDNS(_ context.Context, key string, step time.Duration, from, to time.Time) ([]chdb.VendorDNSPoint, error) {
@@ -51,7 +53,7 @@ func (f *fakeVendorDNS) VendorDNS(_ context.Context, key string, step time.Durat
 	return f.points, f.err
 }
 
-func (f *fakeVendorDNS) VendorDNSSummary(_ context.Context, key string, periods []chdb.SummaryPeriod, to time.Time) ([]chdb.VendorDNSPeriod, error) {
+func (f *fakeVendorDNS) VendorDNSSummary(_ context.Context, key string, periods []chdb.SummaryPeriod, to time.Time) (*chdb.VendorDNSSummary, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, vendorDNSCall{method: "summary", key: key, to: to, periods: periods})
@@ -67,7 +69,7 @@ func (f *fakeVendorDNS) VendorDNSSummary(_ context.Context, key string, periods 
 			rv[i].PeakQPS, rv[i].PeakAt, rv[i].MaxP95QPS = &peak, &at, &p95
 		}
 	}
-	return rv, nil
+	return &chdb.VendorDNSSummary{FirstQuery: f.firstQuery, Periods: rv}, nil
 }
 
 func (f *fakeVendorDNS) takeCalls() []vendorDNSCall {
@@ -644,6 +646,61 @@ func TestVendorDNSSummaryNoPeak(t *testing.T) {
 	if n := strings.Count(rec.Body.String(), `"peak_qps":null,"peak_at":null,"max_p95_qps":null`); n != 4 {
 		t.Errorf("%d periods with null peaks, want 4: %s", n, rec.Body.String())
 	}
+}
+
+// A period starts no earlier than the zone's first hour with queries, and
+// its average is over the hours from then.
+func TestVendorDNSSummaryFirstQuery(t *testing.T) {
+	vt := newVendorTest(t)
+	to := vendorTestNow.Truncate(time.Hour)
+	day := 24 * time.Hour
+	vt.reader.queries = 864000
+
+	check := func(name, token string, first time.Time, want map[string]time.Time) {
+		t.Helper()
+		vt.reader.firstQuery = &first
+		rec := vt.expect("/api/vendor/dns/summary/alpha", token, http.StatusOK)
+		vt.reader.takeCalls()
+		var resp struct {
+			Periods []struct {
+				Period string
+				From   time.Time
+				AvgQPS *float64 `json:"avg_qps"`
+			}
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Periods) != len(want) {
+			t.Fatalf("%s: %d periods, want %d", name, len(resp.Periods), len(want))
+		}
+		for _, p := range resp.Periods {
+			from := want[p.Period]
+			wantAvg := 864000 / to.Sub(from).Seconds()
+			if !p.From.Equal(from) || p.AvgQPS == nil || *p.AvgQPS != wantAvg {
+				t.Errorf("%s %s: from %s avg %v, want %s %g", name, p.Period, p.From, p.AvgQPS, from, wantAvg)
+			}
+		}
+	}
+
+	// Staff, first query 100 days back: 7d and 30d are whole, 365d and
+	// 1095d start at the first query.
+	first := to.Add(-100 * day)
+	check("staff", vt.staff(), first, map[string]time.Time{
+		"7d": to.Add(-7 * day), "30d": to.Add(-30 * day), "365d": first, "1095d": first,
+	})
+
+	// Grant holder, first query before since: since limits the periods.
+	since := vendorTestSinceHour
+	check("member", vt.member(), first, map[string]time.Time{
+		"7d": to.Add(-7 * day), "30d": since, "365d": since, "1095d": since,
+	})
+
+	// First query 3 days back, after since: every period starts there.
+	first = to.Add(-3 * day)
+	all := map[string]time.Time{"7d": first, "30d": first, "365d": first, "1095d": first}
+	check("staff 3d", vt.staff(), first, all)
+	check("member 3d", vt.member(), first, all)
 }
 
 func TestRoundUp(t *testing.T) {

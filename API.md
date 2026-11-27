@@ -518,7 +518,8 @@ A caller may read a zone when the token has the `vendor_admin` role, or a `vendo
 - `to` is the start of the current hour. Periods: `7d`, `30d`, `365d`, `1095d`.
 - `avg_qps` is `queries` divided by the seconds in `[from, to)`, not rounded: one query in 1095 days is `1.0569930661254863e-8`. `peak_at` is the start of the hour with the highest peak; `max_p95_qps` is the highest hourly 95th percentile.
 - `peak_qps`, `peak_at` and `max_p95_qps` are `null` when no hour in the period has a peak yet.
-- For a grant holder, a period's `from` is no earlier than `since` (rounded up to the hour). A period that then starts at or after `to` has `queries: 0` and `avg_qps: null`.
+- A period's `from` is no earlier than the zone's first hour with queries, in all the data, not only the period. For a zone with a shorter history, `avg_qps` is over the hours since its traffic started, and hours without queries after that count as zero. A zone with no queries keeps the full periods.
+- For a grant holder, a period's `from` is also no earlier than `since` (rounded up to the hour). A period that then starts at or after `to` has `queries: 0` and `avg_qps: null`.
 
 #### Error Responses
 Checked in this order:

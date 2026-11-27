@@ -127,6 +127,14 @@ type SummaryPeriod struct {
 	From time.Time
 }
 
+// VendorDNSSummary is a vendor zone's summary periods.
+type VendorDNSSummary struct {
+	// FirstQuery is the zone's first hour with queries before to, in all
+	// the data, not only the periods. It is nil when the zone has none.
+	FirstQuery *time.Time
+	Periods    []VendorDNSPeriod
+}
+
 // VendorDNSPeriod is the summary for one period.
 type VendorDNSPeriod struct {
 	Name    string
@@ -215,8 +223,9 @@ func (d *ClickHouse) VendorDNS(ctx context.Context, key string, step time.Durati
 
 // VendorDNSSummary returns, for each period, the vendor zone's queries,
 // highest peak (and its hour) and highest hourly p95 in [period.From, to),
-// from the hourly table in one query. key is a canonical key.
-func (d *ClickHouse) VendorDNSSummary(ctx context.Context, key string, periods []SummaryPeriod, to time.Time) ([]VendorDNSPeriod, error) {
+// and the zone's first hour with queries, from the hourly table in one
+// query. key is a canonical key.
+func (d *ClickHouse) VendorDNSSummary(ctx context.Context, key string, periods []SummaryPeriod, to time.Time) (*VendorDNSSummary, error) {
 	vendor, err := vendorValue(key)
 	if err != nil {
 		return nil, err
@@ -232,12 +241,8 @@ func (d *ClickHouse) VendorDNSSummary(ctx context.Context, key string, periods [
 		"vendor": vendor,
 		"to":     chDateTime(to),
 	}
-	first := periods[0].From
-	cols := make([]string, 0, 4*len(periods))
+	cols := make([]string, 0, 4*len(periods)+1)
 	for i, p := range periods {
-		if p.From.Before(first) {
-			first = p.From
-		}
 		f := fmt.Sprintf("{f%d:DateTime('UTC')}", i)
 		params[fmt.Sprintf("f%d", i)] = chDateTime(p.From)
 		cols = append(cols,
@@ -247,17 +252,19 @@ func (d *ClickHouse) VendorDNSSummary(ctx context.Context, key string, periods [
 			"maxIf(p95, window >= "+f+")",
 		)
 	}
-	params["first"] = chDateTime(first)
+	// The first hour with queries; the refresh's rows add peaks with 0
+	// queries.
+	cols = append(cols, "minIfOrNull(window, q > 0)")
 
-	// The inner GROUP BY sums the rows unmerged parts can hold for one
+	// The inner query reads every hour before to, for the first hour with
+	// queries. Its GROUP BY sums the rows unmerged parts can hold for one
 	// window. A peak of 0 is the column default before the refresh.
 	query := `
 	SELECT ` + strings.Join(cols, ",\n\t  ") + `
 	FROM (
 	  SELECT window, sum(queries) AS q, max(peak_qps) AS p, max(p95_qps) AS p95
 	  FROM dns.by_vendor_1h
-	  WHERE Vendor = {vendor:String}
-	    AND window >= {first:DateTime('UTC')} AND window < {to:DateTime('UTC')}
+	  WHERE Vendor = {vendor:String} AND window < {to:DateTime('UTC')}
 	  GROUP BY window
 	)`
 
@@ -266,10 +273,12 @@ func (d *ClickHouse) VendorDNSSummary(ctx context.Context, key string, periods [
 		peakAt             time.Time
 	}
 	vals := make([]periodRow, len(periods))
-	dest := make([]any, 0, 4*len(periods))
+	var firstQuery *time.Time
+	dest := make([]any, 0, 4*len(periods)+1)
 	for i := range vals {
 		dest = append(dest, &vals[i].queries, &vals[i].peak, &vals[i].peakAt, &vals[i].p95)
 	}
+	dest = append(dest, &firstQuery)
 
 	err = d.Logs.QueryRow(clickhouse.Context(ctx,
 		clickhouse.WithSpan(span.SpanContext()),
@@ -279,13 +288,17 @@ func (d *ClickHouse) VendorDNSSummary(ctx context.Context, key string, periods [
 		return nil, fmt.Errorf("vendor dns summary: %w", err)
 	}
 
-	rv := make([]VendorDNSPeriod, len(periods))
+	rv := &VendorDNSSummary{Periods: make([]VendorDNSPeriod, len(periods))}
+	if firstQuery != nil {
+		t := firstQuery.UTC()
+		rv.FirstQuery = &t
+	}
 	for i, p := range periods {
 		v := vals[i]
-		rv[i] = VendorDNSPeriod{Name: p.Name, From: p.From, Queries: v.queries}
+		rv.Periods[i] = VendorDNSPeriod{Name: p.Name, From: p.From, Queries: v.queries}
 		if p.From.Before(to) && v.peak > 0 {
 			peakAt := v.peakAt.UTC()
-			rv[i].PeakQPS, rv[i].PeakAt, rv[i].MaxP95QPS = &v.peak, &peakAt, &v.p95
+			rv.Periods[i].PeakQPS, rv.Periods[i].PeakAt, rv.Periods[i].MaxP95QPS = &v.peak, &peakAt, &v.p95
 		}
 	}
 	return rv, nil

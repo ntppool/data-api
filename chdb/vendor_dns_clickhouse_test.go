@@ -139,8 +139,17 @@ type wantPeriod struct {
 	noPeak    bool
 }
 
-func checkPeriods(t *testing.T, name string, got []VendorDNSPeriod, periods []SummaryPeriod, want []wantPeriod) {
+// checkSummary checks the periods and the first hour with queries; a zero
+// first means none.
+func checkSummary(t *testing.T, name string, summary *VendorDNSSummary, periods []SummaryPeriod, first time.Time, want []wantPeriod) {
 	t.Helper()
+	switch {
+	case first.IsZero() && summary.FirstQuery != nil:
+		t.Errorf("%s: first query %s, want none", name, summary.FirstQuery)
+	case !first.IsZero() && (summary.FirstQuery == nil || !summary.FirstQuery.Equal(first)):
+		t.Errorf("%s: first query %v, want %s", name, summary.FirstQuery, first)
+	}
+	got := summary.Periods
 	if len(got) != len(want) {
 		t.Fatalf("%s: %d periods, want %d", name, len(got), len(want))
 	}
@@ -171,13 +180,16 @@ func TestVendorDNSClickHouseSummary(t *testing.T) {
 		{Name: "365d", From: h.Add(-365 * day)},
 		{Name: "1095d", From: h.Add(-1095 * day)},
 	}
+	// The 1200-day row is the first hour with queries, though it is in no
+	// period.
+	alphaFirst := h.Add(-1200 * day)
 	got, err := ch.VendorDNSSummary(ctx, "alpha.pool.ntp.org", full, h)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Each period counts its first hour (the 7-day row is in 7d) and not
 	// the hour at to (77777 queries, peak 999).
-	checkPeriods(t, "alpha", got, full, []wantPeriod{
+	checkSummary(t, "alpha", got, full, alphaFirst, []wantPeriod{
 		{queries: 5507, peak: 12, p95: 7, peakAt: h.Add(-5 * day)},
 		{queries: 12707, peak: 20, p95: 15, peakAt: h.Add(-20 * day)},
 		{queries: 48707, peak: 50, p95: 30, peakAt: h.Add(-200 * day)},
@@ -199,7 +211,7 @@ func TestVendorDNSClickHouseSummary(t *testing.T) {
 		t.Fatal(err)
 	}
 	five := wantPeriod{queries: 5507, peak: 12, p95: 7, peakAt: h.Add(-5 * day)}
-	checkPeriods(t, "alpha since", got, clamped, []wantPeriod{five, five, five, five})
+	checkSummary(t, "alpha since", got, clamped, alphaFirst, []wantPeriod{five, five, five, five})
 
 	// Only the last hour, which has no peak yet; and a period starting at
 	// to (since in the current hour).
@@ -211,7 +223,7 @@ func TestVendorDNSClickHouseSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkPeriods(t, "alpha edge", got, edge, []wantPeriod{
+	checkSummary(t, "alpha edge", got, edge, alphaFirst, []wantPeriod{
 		{queries: 100, noPeak: true},
 		{queries: 0, noPeak: true},
 	})
@@ -221,13 +233,21 @@ func TestVendorDNSClickHouseSummary(t *testing.T) {
 		t.Fatal(err)
 	}
 	none := wantPeriod{noPeak: true}
-	checkPeriods(t, "zulu", got, full, []wantPeriod{none, none, none, none})
+	checkSummary(t, "zulu", got, full, time.Time{}, []wantPeriod{none, none, none, none})
+
+	// bravo's peak-only hour 40 days back has no queries, so the first
+	// query is 2 days back.
+	got, err = ch.VendorDNSSummary(ctx, "bravo.pool.ntp.org", full[:1], h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkSummary(t, "bravo", got, full[:1], h.Add(-2*day), []wantPeriod{{queries: 1800, peak: 3, p95: 2, peakAt: h.Add(-2 * day)}})
 
 	got, err = ch.VendorDNSSummary(ctx, "delta.pool.ntp.org", full[:1], h)
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkPeriods(t, "delta", got, full[:1], []wantPeriod{{queries: 360, peak: 1, p95: 1, peakAt: h.Add(-2 * day)}})
+	checkSummary(t, "delta", got, full[:1], h.Add(-2*day), []wantPeriod{{queries: 360, peak: 1, p95: 1, peakAt: h.Add(-2 * day)}})
 
 	if _, err := ch.VendorDNSSummary(ctx, "alpha.vendors.example.net", full, h); !errors.Is(err, ErrRootNotServed) {
 		t.Errorf("other root: err = %v, want ErrRootNotServed", err)

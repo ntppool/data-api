@@ -21,7 +21,7 @@ import (
 // production.
 type vendorDNSReader interface {
 	VendorDNS(ctx context.Context, key string, step time.Duration, from, to time.Time) ([]chdb.VendorDNSPoint, error)
-	VendorDNSSummary(ctx context.Context, key string, periods []chdb.SummaryPeriod, to time.Time) ([]chdb.VendorDNSPeriod, error)
+	VendorDNSSummary(ctx context.Context, key string, periods []chdb.SummaryPeriod, to time.Time) (*chdb.VendorDNSSummary, error)
 }
 
 const (
@@ -357,20 +357,26 @@ func (srv *Server) vendorDNSSummary(c *echo.Context) error {
 		periods[i] = chdb.SummaryPeriod{Name: p.name, From: from}
 	}
 
-	rows, err := srv.vendorDNSReader.VendorDNSSummary(ctx, key, periods, to)
+	summary, err := srv.vendorDNSReader.VendorDNSSummary(ctx, key, periods, to)
 	if err != nil {
 		span.RecordError(err)
 		return vendorReadError(ctx, err)
 	}
-	if len(rows) != len(periods) {
-		err := fmt.Errorf("vendor dns summary: %d periods, want %d", len(rows), len(periods))
+	if len(summary.Periods) != len(periods) {
+		err := fmt.Errorf("vendor dns summary: %d periods, want %d", len(summary.Periods), len(periods))
 		span.RecordError(err)
 		return vendorReadError(ctx, err)
 	}
 
 	resp := vendorDNSSummaryResponse{Zone: key, To: to}
-	for i, row := range rows {
+	for i, row := range summary.Periods {
+		// A period starts no earlier than the zone's first hour with
+		// queries, so the hours before the zone had traffic don't lower
+		// the average. The hours without queries after it still count.
 		from := periods[i].From
+		if summary.FirstQuery != nil {
+			from = laterOf(from, *summary.FirstQuery)
+		}
 		p := vendorDNSSummaryPeriod{Period: periods[i].Name, From: from}
 		// A period that starts at or after to (a grant's since in the
 		// current hour) is empty.

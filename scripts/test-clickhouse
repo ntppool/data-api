@@ -71,7 +71,8 @@ ch --query "TRUNCATE TABLE dns_data.by_vendor_1h_shard"
 #               peak_qps = 0. One row exactly 7 days back, the first hour
 #               of the 7d period, and one at the anchor (the current hour,
 #               outside every period).
-#   bravo:      one 5m and one 1h row.
+#   bravo:      one 5m and one 1h row, and a 1h row 40 days back with
+#               a peak and no queries (a refresh row).
 #   delta:      lowercase only, one 5m and one 1h row.
 #   zulu:       no rows.
 # values() evaluates the row expressions on the server.
@@ -102,6 +103,7 @@ insert by_vendor_1h "
 	($h - INTERVAL 1000 DAY, 'alpha', 72000, 40, 35),
 	($h - INTERVAL 1200 DAY, 'alpha', 99999, 99, 99),
 	($h - INTERVAL 2 DAY, 'bravo', 1800, 3, 2),
+	($h - INTERVAL 40 DAY, 'bravo', 0, 4, 3),
 	($h - INTERVAL 2 DAY, 'delta', 360, 1, 1)"
 insert by_vendor_1h "
 	($h - INTERVAL 5 DAY, 'alpha', 1800, 12, 5)"
